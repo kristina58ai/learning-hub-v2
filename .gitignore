@@ -1,0 +1,9 @@
+# DEV-HUB: файлы хаба и локальные файлы автопилота не живут в репозитории продукта
+_knowledge/
+_handoff/
+_handoff.json
+.claude/worktrees/
+.claude/devhub-autopilot.json
+.claude/devhub-autopilot.log
+.cursor/hooks.json
+.cursor/commands/
