@@ -13,9 +13,9 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, Optional
 
 from . import health as health_mod
-from . import outbox
+from . import jobs, outbox
 from .config import COMMAND_BUDGET_S, SOURCE_LIMIT, SOURCE_WARN_FROM, get_logger, notebook_title
-from .executors.base import Executor
+from .executors.base import DONE, IN_PROGRESS, Executor
 from .response import LayerError, err, ok
 
 #: Сбои связи, при которых конспект уходит в очередь, а не теряется (R-22).
@@ -187,6 +187,71 @@ class Layer:
         return ok({"status": "queued", "course": course, "title": title, "outbox_file": path.name,
                    "reason": reason["kind"], "message_ru": f"{reason['message_ru']}. Конспект в очереди — "
                                                            "уйдёт командой outbox_flush, когда доступ вернётся"})
+
+    async def order_or_check(self, ex: Executor, notebook_id: str, kind: str, name: str,
+                             instructions: str) -> Dict[str, Any]:
+        """Заказ по названию (D-27): готов — содержимое; собирается — статус; нет или не собрался — заказать.
+
+        → {"status": ordered|in_progress|ready|failed, "artifact_id", "content"?, "note"?}
+        """
+        k = jobs.key(notebook_id, kind, name)
+        arts = await ex.list_artifacts(notebook_id, kind)
+        named = [a for a in arts if a.title == name]
+        pending_id = jobs.get(k)
+        if pending_id:
+            for a in arts:
+                if a.id == pending_id and a.title != name:
+                    try:
+                        await ex.rename_artifact(notebook_id, a.id, name)
+                        a.title = name
+                    except Exception as e:  # noqa: BLE001 — переименуем при следующем вызове
+                        self.log.info("переименование %s отложено: %s", a.id, e)
+                    named.append(a)
+        rank = {DONE: 0, "pending": 1, "in_progress": 1, "scheduled": 1}
+        named.sort(key=lambda a: rank.get(a.status, 2))
+        best = named[0] if named else None
+        if best is not None and best.status == DONE:
+            jobs.drop(k)
+            content = await ex.download_artifact(notebook_id, best.id, kind)
+            return {"status": "ready", "artifact_id": best.id, "title": name, "content": content}
+        if best is not None and best.status in IN_PROGRESS:
+            return {"status": "in_progress", "artifact_id": best.id, "title": name}
+        note = "прошлый заказ не собрался — заказан заново" if best is not None else None
+        g = await ex.generate(notebook_id, kind, instructions)
+        try:
+            await ex.rename_artifact(notebook_id, g.id, name)
+            jobs.drop(k)
+        except Exception as e:  # noqa: BLE001 — пока собирается, имя может не ставиться
+            self.log.info("переименование %s после заказа отложено: %s", g.id, e)
+            jobs.put(k, g.id)
+        res = {"status": "ordered", "artifact_id": g.id, "title": name}
+        if note:
+            res["note"] = note
+        return res
+
+    async def materials(self, course: str, topic: str) -> Dict[str, Any]:
+        """Материалы урока до урока (R-23): тест и майнд-карта по теме, на русском. Повторный вызов — проверка."""
+        async def body(ex: Executor):
+            t = (topic or "").strip()
+            if not t:
+                raise LayerError("library", "Не указана тема материалов", retry=False)
+            nb, _ = await self.course_notebook(ex, course)
+            await ex.ensure_language("ru")  # у теста нет своего языка — действует язык аккаунта (T-04)
+            quiz = await self.order_or_check(
+                ex, nb.id, "quiz", f"{t} · тест",
+                f"Вопросы для мини-теста по теме «{t}». Только эта тема. Всё на русском языке.")
+            map_name = f"{t} · карта"
+            mm = next((m for m in await ex.list_mind_maps(nb.id) if m.title == map_name), None)
+            if mm is None:
+                mm = await ex.generate_mind_map(
+                    nb.id, f"Схема по теме «{t}»: ключевые идеи и связи между ними. На русском языке.",
+                    map_name, "ru")
+            mind_map = {"status": "ready", "id": mm.id, "title": mm.title, "tree": mm.tree}
+            status = "ready" if quiz["status"] == "ready" else quiz["status"]
+            return {"course": course, "topic": t, "notebook_id": nb.id, "status": status,
+                    "quiz": quiz, "mind_map": mind_map}
+
+        return await self.run("materials", body)
 
     async def outbox_flush(self) -> Dict[str, Any]:
         """Отправить конспекты из outbox; отправленный файл удаляется. Пусто — без обращения к Google."""
