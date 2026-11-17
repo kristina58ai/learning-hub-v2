@@ -1,0 +1,57 @@
+"""Темы со сроком для колоды (D-29): `python -m lh due <дата> --json` или файл `--due-file`.
+
+Контракт вывода lh (ветка «Расписание хаба»): JSON-список `[{"course": "<курс>", "topics": ["<тема>", …]}]`;
+допускается и обёртка `{"ok": true, "data": [...]}`. Слой расписание не считает (AS §3.2).
+"""
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from .response import LayerError
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+LH_TIMEOUT_S = 20
+
+
+def parse(raw: Any) -> List[Dict[str, Any]]:
+    if isinstance(raw, dict) and isinstance(raw.get("data"), list):
+        raw = raw["data"]
+    if not isinstance(raw, list):
+        raise ValueError("ожидался список курсов")
+    out = []
+    for item in raw:
+        if not isinstance(item, dict) or not isinstance(item.get("course"), str):
+            raise ValueError("у элемента нет course")
+        topics = item.get("topics") or []
+        if not isinstance(topics, list) or not all(isinstance(t, str) for t in topics):
+            raise ValueError(f"topics курса {item['course']} — не список строк")
+        topics = [t.strip() for t in topics if t.strip()]
+        if item["course"].strip():
+            out.append({"course": item["course"].strip(), "topics": topics})
+    return out
+
+
+def load(day: str, due_file: Optional[str] = None) -> List[Dict[str, Any]]:
+    if due_file:
+        try:
+            return parse(json.loads(Path(due_file).read_text(encoding="utf-8")))
+        except (OSError, ValueError) as e:
+            raise LayerError("library", f"Файл тем со сроком не прочитан: {e}", retry=False)
+    try:
+        proc = subprocess.run([sys.executable, "-m", "lh", "due", day, "--json"], cwd=str(REPO_ROOT),
+                              capture_output=True, text=True, encoding="utf-8", timeout=LH_TIMEOUT_S)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise LayerError("library", f"Расписание хаба (lh) не ответило: {e} — передай темы файлом --due-file",
+                         retry=False)
+    if proc.returncode != 0:
+        tail = (proc.stderr or proc.stdout or "").strip().splitlines()[-1:] or [""]
+        raise LayerError("library", "Расписание хаба (lh) недоступно — передай темы со сроком файлом --due-file",
+                         retry=False, detail=tail[0][:300])
+    try:
+        return parse(json.loads(proc.stdout))
+    except ValueError as e:
+        raise LayerError("library", f"Ответ lh due не по контракту: {e}", retry=False)

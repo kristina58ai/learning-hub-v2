@@ -8,10 +8,11 @@ from __future__ import annotations
 
 import asyncio
 import time
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, Optional
 
+from . import due as due_mod
 from . import health as health_mod
 from . import jobs, outbox
 from .config import COMMAND_BUDGET_S, SOURCE_LIMIT, SOURCE_WARN_FROM, get_logger, notebook_title
@@ -189,13 +190,15 @@ class Layer:
                                                            "уйдёт командой outbox_flush, когда доступ вернётся"})
 
     async def order_or_check(self, ex: Executor, notebook_id: str, kind: str, name: str,
-                             instructions: str) -> Dict[str, Any]:
+                             instructions: str, arts: Optional[list] = None) -> Dict[str, Any]:
         """Заказ по названию (D-27): готов — содержимое; собирается — статус; нет или не собрался — заказать.
 
-        → {"status": ordered|in_progress|ready|failed, "artifact_id", "content"?, "note"?}
+        arts — уже полученный список артефактов этого вида (чтобы не просить его дважды).
+        → {"status": ordered|in_progress|ready, "artifact_id", "title", "content"?, "note"?}
         """
         k = jobs.key(notebook_id, kind, name)
-        arts = await ex.list_artifacts(notebook_id, kind)
+        if arts is None:
+            arts = await ex.list_artifacts(notebook_id, kind)
         named = [a for a in arts if a.title == name]
         pending_id = jobs.get(k)
         if pending_id:
@@ -252,6 +255,46 @@ class Layer:
                     "quiz": quiz, "mind_map": mind_map}
 
         return await self.run("materials", body)
+
+    async def deck(self, day: Optional[str] = None, due_file: Optional[str] = None) -> Dict[str, Any]:
+        """Колода «на сегодня» (R-14, D-23): по колоде «<курс> ГГГГ-ММ-ДД» в блокноте каждого курса с темами
+        со сроком. Повторный вызов за дату — статус, не второй заказ. Не собралась — указана вчерашняя."""
+        try:
+            d = date.fromisoformat(day) if day else date.today()
+        except ValueError:
+            return err("library", f"Дата колоды — в виде ГГГГ-ММ-ДД, получено «{day}»", retry=False)
+        try:
+            courses = [c for c in due_mod.load(d.isoformat(), due_file) if c["topics"]]
+        except LayerError as e:
+            return e.to_response()
+        if not courses:
+            return ok({"date": d.isoformat(), "status": "nothing_due", "decks": [],
+                       "message_ru": "Тем со сроком нет — колода на этот день не нужна"})
+        yesterday = (d - timedelta(days=1)).isoformat()
+
+        async def body(ex: Executor):
+            await ex.ensure_language("ru")
+            decks = []
+            for c in courses:
+                nb, _ = await self.course_notebook(ex, c["course"])
+                name = f"{c['course']} {d.isoformat()}"
+                topics = ", ".join(f"«{t}»" for t in c["topics"])
+                arts = await ex.list_artifacts(nb.id, "flashcards")
+                prev = [a.title for a in arts if a.title == f"{c['course']} {yesterday}" and a.status == DONE]
+                res = await self.order_or_check(
+                    ex, nb.id, "flashcards", name,
+                    f"Карточки для вечернего повторения по темам: {topics}. Только эти темы. Всё на русском языке.",
+                    arts=arts)
+                res.pop("content", None)  # колоду смотрят в приложении NotebookLM (D-06)
+                entry = {"course": c["course"], "notebook_id": nb.id, "deck": name, "topics": c["topics"], **res}
+                if res["status"] != "ready":
+                    entry["fallback"] = prev[0] if prev else None
+                decks.append(entry)
+            statuses = {x["status"] for x in decks}
+            overall = "ready" if statuses == {"ready"} else ("ordered" if "ordered" in statuses else "in_progress")
+            return {"date": d.isoformat(), "status": overall, "decks": decks}
+
+        return await self.run("deck", body)
 
     async def outbox_flush(self) -> Dict[str, Any]:
         """Отправить конспекты из outbox; отправленный файл удаляется. Пусто — без обращения к Google."""
