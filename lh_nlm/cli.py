@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Callable, List, Optional
 
 from .commands import Layer
+from .config import quiet_libraries
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -94,6 +95,7 @@ def main(argv: Optional[List[str]] = None, layer_factory: Optional[Callable[[], 
     except (AttributeError, ValueError):
         pass
     a = _parser().parse_args(argv)
+    quiet_libraries()
     layer = layer_factory() if layer_factory else Layer()
     response = asyncio.run(_run(layer, a))
     print(json.dumps(response, ensure_ascii=False, indent=1, default=str))

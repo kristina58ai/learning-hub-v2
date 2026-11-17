@@ -13,7 +13,7 @@ from typing import Any, Dict, List, Optional
 from mcp.server.mcpserver import MCPServer
 
 from .commands import Layer
-from .config import get_logger
+from .config import get_logger, quiet_libraries
 
 INSTRUCTIONS = (
     "Слой команд Learning-hub к NotebookLM — единственная дверь в Google. Ответ любой команды: "
@@ -90,6 +90,7 @@ def build(layer: Optional[Layer] = None) -> MCPServer:
 
 
 def main() -> None:
+    quiet_libraries()
     get_logger().info("сервер lh-nlm: старт (stdio)")
     build().run("stdio")
 

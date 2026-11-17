@@ -63,6 +63,12 @@ def notebook_title(course: str) -> str:
     return NOTEBOOK_PREFIX + course
 
 
+def quiet_libraries() -> None:
+    """Библиотека и httpx пишут в stderr каждый запрос (INFO) — в сервере и CLI оставляем только предупреждения."""
+    for name in ("httpx", "httpcore", "notebooklm"):
+        logging.getLogger(name).setLevel(logging.WARNING)
+
+
 _configured = False
 
 
