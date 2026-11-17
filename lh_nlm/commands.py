@@ -17,6 +17,7 @@ from typing import Any, Awaitable, Callable, Dict, Optional
 from . import due as due_mod
 from . import health as health_mod
 from . import jobs, outbox
+from . import sync as sync_mod
 from .config import (COMMAND_BUDGET_S, SOURCE_LIMIT, SOURCE_WARN_FROM, get_logger, local_dir,
                      notebook_title)
 from .executors.base import DONE, IN_PROGRESS, Executor
@@ -339,6 +340,20 @@ class Layer:
             return {"refreshed": True, **(info or {})}
 
         return await self.run("auth_refresh", body)
+
+    async def sync_pull(self) -> Dict[str, Any]:
+        """Взять свежие данные хаба с GitHub — в начале урока (D-21); только перемотка, разошлись — стоп."""
+        async def body(_ex: Any):
+            return await asyncio.to_thread(sync_mod.pull)
+
+        return await self.run("sync_pull", body, google=False, retry_unavailable=False)
+
+    async def sync_push(self) -> Dict[str, Any]:
+        """Отправить данные хаба на GitHub — в конце урока (D-21); на GitHub новое — стоп, сначала sync_pull."""
+        async def body(_ex: Any):
+            return await asyncio.to_thread(sync_mod.push)
+
+        return await self.run("sync_push", body, google=False, retry_unavailable=False)
 
     async def outbox_flush(self) -> Dict[str, Any]:
         """Отправить конспекты из outbox; отправленный файл удаляется. Пусто — без обращения к Google."""
