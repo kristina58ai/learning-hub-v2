@@ -7,20 +7,29 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import re
 import time
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, Optional
 
 from . import due as due_mod
 from . import health as health_mod
 from . import jobs, outbox
-from .config import COMMAND_BUDGET_S, SOURCE_LIMIT, SOURCE_WARN_FROM, get_logger, notebook_title
+from .config import (COMMAND_BUDGET_S, SOURCE_LIMIT, SOURCE_WARN_FROM, get_logger, local_dir,
+                     notebook_title)
 from .executors.base import DONE, IN_PROGRESS, Executor
 from .response import LayerError, err, ok
 
 #: Сбои связи, при которых конспект уходит в очередь, а не теряется (R-22).
 QUEUE_ON = ("vpn", "login", "limit", "unavailable")
+
+
+def safe_name(text: str, limit: int = 60) -> str:
+    """Имя файла или папки Windows из заголовка: без запрещённых символов, не длиннее limit."""
+    s = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", (text or "").strip()).strip(" ._")
+    return s[:limit].rstrip(" ._") or "без-названия"
 
 
 class Layer:
@@ -295,6 +304,41 @@ class Layer:
             return {"date": d.isoformat(), "status": overall, "decks": decks}
 
         return await self.run("deck", body)
+
+    async def export(self, course: str) -> Dict[str, Any]:
+        """Выгрузка блокнота курса для ручного хранения (D-09, AS §12.6): заметки .md, список источников,
+        metadata.json — в `<локальная папка>\\export\\<курс>\\<дата-время>\\`, вне репозиториев (D-22)."""
+        async def body(ex: Executor):
+            nb, _ = await self.course_notebook(ex, course, create=False)
+            meta = await ex.notebook_metadata(nb.id)
+            notes = await ex.list_notes(nb.id)
+            stamp = datetime.now().strftime("%Y-%m-%d_%H%M%S")
+            out = local_dir() / "export" / safe_name(course) / stamp
+            (out / "notes").mkdir(parents=True, exist_ok=True)
+            (out / "metadata.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1, default=str),
+                                               encoding="utf-8")
+            sources = meta.get("sources") or []
+            lines = [f"# Источники — {nb.title}", ""]
+            for s in sources:
+                title = s.get("title") or "(без названия)"
+                lines.append(f"- {title}" + (f" — {s['url']}" if s.get("url") else "") +
+                             (f" ({s['type']})" if s.get("type") else ""))
+            (out / "sources.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+            for i, n in enumerate(notes, 1):
+                (out / "notes" / f"{i:03d}-{safe_name(n.title)}.md").write_text(
+                    f"# {n.title}\n\n{n.content}\n", encoding="utf-8")
+            return {"course": course, "notebook_id": nb.id, "path": str(out), "notes": len(notes),
+                    "sources": len(sources)}
+
+        return await self.run("export", body)
+
+    async def auth_refresh(self) -> Dict[str, Any]:
+        """Продление входа (RotateCookies) — раз в день заданием Windows (AS §3.1 C5); куки сохраняются."""
+        async def body(ex: Executor):
+            info = await ex.refresh_auth()
+            return {"refreshed": True, **(info or {})}
+
+        return await self.run("auth_refresh", body)
 
     async def outbox_flush(self) -> Dict[str, Any]:
         """Отправить конспекты из outbox; отправленный файл удаляется. Пусто — без обращения к Google."""
