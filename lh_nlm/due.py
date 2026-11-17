@@ -35,7 +35,13 @@ def parse(raw: Any) -> List[Dict[str, Any]]:
     return out
 
 
-def load(day: str, due_file: Optional[str] = None) -> List[Dict[str, Any]]:
+def load(day: str, due_file: Optional[str] = None, due_list: Optional[Any] = None) -> List[Dict[str, Any]]:
+    """Темы со сроком: переданный список (из чата урока) → файл → `lh due`."""
+    if due_list is not None:
+        try:
+            return parse(due_list)
+        except ValueError as e:
+            raise LayerError("library", f"Список тем со сроком не по контракту: {e}", retry=False)
     if due_file:
         try:
             return parse(json.loads(Path(due_file).read_text(encoding="utf-8")))

@@ -1,0 +1,100 @@
+"""Командная строка слоя — те же команды, что у MCP-сервера, для заданий Windows (AS §3.1 C5) и проверки руками:
+
+    python -m lh_nlm health
+    python -m lh_nlm deck 2026-11-17 --due-file due.json
+    python -m lh_nlm auth_refresh
+
+Ответ — единый JSON в stdout (UTF-8); код выхода 0 — ok, 1 — ошибка слоя, 2 — неверный вызов.
+Имена команд можно писать и через дефис (auth-refresh).
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import sys
+from pathlib import Path
+from typing import Callable, List, Optional
+
+from .commands import Layer
+
+
+def _parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="lh-nlm", description="Слой команд Learning-hub к NotebookLM")
+    sub = p.add_subparsers(dest="command", required=True, metavar="команда")
+    sub.add_parser("health", help="VPN, вход, лимит")
+    s = sub.add_parser("notebook_ensure", help="найти или создать блокнот курса")
+    s.add_argument("course")
+    s = sub.add_parser("source_add", help="добавить одобренный источник (ссылка или файл)")
+    s.add_argument("course")
+    s.add_argument("target")
+    s = sub.add_parser("conspect_save", help="конспект заметкой в блокнот курса")
+    s.add_argument("course")
+    s.add_argument("topic")
+    g = s.add_mutually_exclusive_group(required=True)
+    g.add_argument("--text")
+    g.add_argument("--text-file")
+    s.add_argument("--day", help="ГГГГ-ММ-ДД, по умолчанию сегодня")
+    s = sub.add_parser("materials", help="тест и майнд-карта по теме (заказ / проверка)")
+    s.add_argument("course")
+    s.add_argument("topic")
+    s = sub.add_parser("deck", help="колоды по курсам на дату (заказ / проверка)")
+    s.add_argument("day", nargs="?", help="ГГГГ-ММ-ДД, по умолчанию сегодня")
+    s.add_argument("--due-file", help="JSON [{course, topics}] вместо lh due")
+    sub.add_parser("outbox_flush", help="отправить конспекты из очереди")
+    s = sub.add_parser("export", help="выгрузить блокнот курса в локальную папку")
+    s.add_argument("course")
+    sub.add_parser("sync_pull", help="взять свежие данные хаба с GitHub")
+    sub.add_parser("sync_push", help="отправить данные хаба на GitHub")
+    sub.add_parser("auth_refresh", help="продлить вход в Google")
+    return p
+
+
+async def _dispatch(layer: Layer, a: argparse.Namespace) -> dict:
+    c = a.command
+    if c == "health":
+        return await layer.health()
+    if c == "notebook_ensure":
+        return await layer.notebook_ensure(a.course)
+    if c == "source_add":
+        return await layer.source_add(a.course, a.target)
+    if c == "conspect_save":
+        text = a.text if a.text is not None else Path(a.text_file).read_text(encoding="utf-8")
+        return await layer.conspect_save(a.course, a.topic, text, a.day)
+    if c == "materials":
+        return await layer.materials(a.course, a.topic)
+    if c == "deck":
+        return await layer.deck(a.day, a.due_file)
+    if c == "outbox_flush":
+        return await layer.outbox_flush()
+    if c == "export":
+        return await layer.export(a.course)
+    if c == "sync_pull":
+        return await layer.sync_pull()
+    if c == "sync_push":
+        return await layer.sync_push()
+    if c == "auth_refresh":
+        return await layer.auth_refresh()
+    raise SystemExit(2)
+
+
+async def _run(layer: Layer, a: argparse.Namespace) -> dict:
+    try:
+        return await _dispatch(layer, a)
+    finally:
+        await layer.close()
+
+
+def main(argv: Optional[List[str]] = None, layer_factory: Optional[Callable[[], Layer]] = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and not argv[0].startswith("-"):
+        argv[0] = argv[0].replace("-", "_")
+    try:
+        sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[attr-defined]
+    except (AttributeError, ValueError):
+        pass
+    a = _parser().parse_args(argv)
+    layer = layer_factory() if layer_factory else Layer()
+    response = asyncio.run(_run(layer, a))
+    print(json.dumps(response, ensure_ascii=False, indent=1, default=str))
+    return 0 if response.get("ok") else 1

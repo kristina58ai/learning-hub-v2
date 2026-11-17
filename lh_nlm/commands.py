@@ -266,15 +266,17 @@ class Layer:
 
         return await self.run("materials", body)
 
-    async def deck(self, day: Optional[str] = None, due_file: Optional[str] = None) -> Dict[str, Any]:
+    async def deck(self, day: Optional[str] = None, due_file: Optional[str] = None,
+                   due: Optional[list] = None) -> Dict[str, Any]:
         """Колода «на сегодня» (R-14, D-23): по колоде «<курс> ГГГГ-ММ-ДД» в блокноте каждого курса с темами
-        со сроком. Повторный вызов за дату — статус, не второй заказ. Не собралась — указана вчерашняя."""
+        со сроком. Повторный вызов за дату — статус, не второй заказ. Не собралась — указана вчерашняя.
+        Темы — `due` (список из чата), `due_file` или `lh due <дата> --json` (D-29)."""
         try:
             d = date.fromisoformat(day) if day else date.today()
         except ValueError:
             return err("library", f"Дата колоды — в виде ГГГГ-ММ-ДД, получено «{day}»", retry=False)
         try:
-            courses = [c for c in due_mod.load(d.isoformat(), due_file) if c["topics"]]
+            courses = [c for c in due_mod.load(d.isoformat(), due_file, due) if c["topics"]]
         except LayerError as e:
             return e.to_response()
         if not courses:
