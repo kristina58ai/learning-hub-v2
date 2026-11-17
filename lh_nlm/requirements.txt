@@ -1,0 +1,4 @@
+# Окружение слоя команд lh-nlm (AS §5: версии закрепляются при установке; отдельный venv слоя).
+# notebooklm-py — без extra [mcp]: он тянет fastmcp; сервер слоя — на официальном MCP SDK 2.x (T-10).
+notebooklm-py[cookies]==0.8.6
+mcp==2.3.0

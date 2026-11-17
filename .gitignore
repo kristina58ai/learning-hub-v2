@@ -7,3 +7,8 @@ _handoff.json
 .claude/devhub-autopilot.log
 .cursor/hooks.json
 .cursor/commands/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
