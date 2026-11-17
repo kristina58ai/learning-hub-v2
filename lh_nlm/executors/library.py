@@ -165,7 +165,8 @@ class LibraryExecutor(Executor):
     @_translated
     async def list_artifacts(self, notebook_id: str, kind: str) -> List[ArtifactInfo]:
         arts = await self.c.artifacts.list(notebook_id, artifact_type=self._type(kind))
-        return [ArtifactInfo(a.id, a.title or "", kind, a.status_str) for a in arts]
+        return [ArtifactInfo(a.id, a.title or "", kind, a.status_str, getattr(a, "generation_prompt", None) or "")
+                for a in arts]
 
     @_translated
     async def generate(self, notebook_id: str, kind: str, instructions: str) -> ArtifactInfo:
@@ -185,7 +186,7 @@ class LibraryExecutor(Executor):
                                  detail=str(getattr(g, "error", "")))
             raise LayerError("library", "NotebookLM не принял заказ генерации — подробности в журнале слоя",
                              detail=str(getattr(g, "error", "")))
-        return ArtifactInfo(g.task_id, "", kind, status or "pending")
+        return ArtifactInfo(g.task_id, "", kind, status or "pending", instructions)
 
     @_translated
     async def artifact_status(self, notebook_id: str, artifact_id: str) -> str:

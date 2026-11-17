@@ -44,6 +44,9 @@ class ArtifactInfo:
     title: str
     kind: str
     status: str
+    #: Текст заказа (instructions), с которым артефакт сгенерирован; по метке в нём слой узнаёт свой заказ —
+    #: название NotebookLM переписывает при готовности (T-12).
+    prompt: str = ""
 
 
 @dataclass

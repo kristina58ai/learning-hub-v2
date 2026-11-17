@@ -44,15 +44,43 @@ class MaterialsTest(unittest.TestCase):
         self.assertIn("Градиентный спуск", instr)
         self.assertIn("русском", instr)
 
-    def test_rename_failure_does_not_duplicate(self):
-        self.fake.fail["rename_artifact"] = [RuntimeError("ещё собирается")]
-        r1 = run(self.layer.materials("ML", "Тема"))
-        self.assertEqual(r1["data"]["status"], "ordered")
-        self.assertNotEqual(self.quizzes()[0].title, "Тема · тест")
-        r2 = run(self.layer.materials("ML", "Тема"))
-        self.assertIn(r2["data"]["status"], ("in_progress", "ready"))
+    def test_title_overwritten_by_notebooklm_found_by_mark(self):
+        """NotebookLM при готовности ставит своё название (T-12) — заказ узнаётся по метке, дубля нет."""
+        run(self.layer.materials("ML", "Тема"))
+        self.assertIn("Набор «Тема · тест»", self.quizzes()[0].instructions)
+        run(self.layer.materials("ML", "Тема"))
+        r = run(self.layer.materials("ML", "Тема"))
+        self.assertEqual(r["data"]["status"], "ready")
         self.assertEqual(len(self.quizzes()), 1)
-        self.assertEqual(self.quizzes()[0].title, "Тема · тест")
+        self.assertEqual(self.quizzes()[0].title, "Тема · тест")  # переименован после готовности
+
+    def test_other_machine_without_local_registry(self):
+        from lh_nlm import jobs
+
+        run(self.layer.materials("ML", "Тема"))
+        jobs._save({})  # другая машина: локального реестра нет — только метка в NotebookLM
+        run(self.layer.materials("ML", "Тема"))
+        jobs._save({})
+        r = run(self.layer.materials("ML", "Тема"))
+        self.assertEqual(r["data"]["status"], "ready")
+        self.assertEqual(len(self.quizzes()), 1)
+
+    def test_registry_fallback_when_prompt_missing(self):
+        fake = FakeExecutor(steps_to_ready=2, prompt_in_list=False)
+        layer = Layer(lambda: fake)
+        for _ in range(3):
+            r = run(layer.materials("ML", "Тема"))
+        self.assertEqual(r["data"]["status"], "ready")
+        nb = next(iter(fake.notebooks))
+        self.assertEqual(len([a for a in fake.artifacts[nb] if a.kind == "quiz"]), 1)
+
+    def test_rename_failure_after_ready_is_harmless(self):
+        run(self.layer.materials("ML", "Тема"))
+        run(self.layer.materials("ML", "Тема"))
+        self.fake.fail["rename_artifact"] = RuntimeError("нельзя")
+        r = run(self.layer.materials("ML", "Тема"))
+        self.assertEqual(r["data"]["status"], "ready")
+        self.assertEqual(len(self.quizzes()), 1)
 
     def test_failed_is_reordered(self):
         run(self.layer.materials("ML", "Тема"))

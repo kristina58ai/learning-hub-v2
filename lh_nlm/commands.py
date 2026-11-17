@@ -27,6 +27,12 @@ from .response import LayerError, err, ok
 QUEUE_ON = ("vpn", "login", "limit", "unavailable")
 
 
+def order_mark(name: str) -> str:
+    """Метка заказа в тексте instructions: по ней слой узнаёт свой артефакт после того, как NotebookLM
+    переписал название (T-12). Одинакова на обеих машинах — дубля не будет и с другой машины."""
+    return f"Набор «{name}»"
+
+
 def safe_name(text: str, limit: int = 60) -> str:
     """Имя файла или папки Windows из заголовка: без запрещённых символов, не длиннее limit."""
     s = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", (text or "").strip()).strip(" ._")
@@ -207,36 +213,30 @@ class Layer:
         → {"status": ordered|in_progress|ready, "artifact_id", "title", "content"?, "note"?}
         """
         k = jobs.key(notebook_id, kind, name)
+        mark = order_mark(name)
         if arts is None:
             arts = await ex.list_artifacts(notebook_id, kind)
-        named = [a for a in arts if a.title == name]
         pending_id = jobs.get(k)
-        if pending_id:
-            for a in arts:
-                if a.id == pending_id and a.title != name:
-                    try:
-                        await ex.rename_artifact(notebook_id, a.id, name)
-                        a.title = name
-                    except Exception as e:  # noqa: BLE001 — переименуем при следующем вызове
-                        self.log.info("переименование %s отложено: %s", a.id, e)
-                    named.append(a)
+        # Свой заказ — по названию, по метке в тексте заказа (название NotebookLM переписывает при готовности,
+        # T-12) или по номеру из локального реестра (если текст заказа в списке не пришёл).
+        mine = [a for a in arts if a.title == name or mark in (a.prompt or "") or (pending_id and a.id == pending_id)]
         rank = {DONE: 0, "pending": 1, "in_progress": 1, "scheduled": 1}
-        named.sort(key=lambda a: rank.get(a.status, 2))
-        best = named[0] if named else None
+        mine.sort(key=lambda a: rank.get(a.status, 2))
+        best = mine[0] if mine else None
         if best is not None and best.status == DONE:
+            if best.title != name:  # готовый — даём наше название (D-23: колода «<курс> ГГГГ-ММ-ДД»)
+                try:
+                    await ex.rename_artifact(notebook_id, best.id, name)
+                except Exception as e:  # noqa: BLE001 — название косметика, узнаём по метке
+                    self.log.info("переименование %s отложено: %s", best.id, e)
             jobs.drop(k)
             content = await ex.download_artifact(notebook_id, best.id, kind)
             return {"status": "ready", "artifact_id": best.id, "title": name, "content": content}
         if best is not None and best.status in IN_PROGRESS:
             return {"status": "in_progress", "artifact_id": best.id, "title": name}
         note = "прошлый заказ не собрался — заказан заново" if best is not None else None
-        g = await ex.generate(notebook_id, kind, instructions)
-        try:
-            await ex.rename_artifact(notebook_id, g.id, name)
-            jobs.drop(k)
-        except Exception as e:  # noqa: BLE001 — пока собирается, имя может не ставиться
-            self.log.info("переименование %s после заказа отложено: %s", g.id, e)
-            jobs.put(k, g.id)
+        g = await ex.generate(notebook_id, kind, f"{mark}. {instructions}")
+        jobs.put(k, g.id)
         res = {"status": "ordered", "artifact_id": g.id, "title": name}
         if note:
             res["note"] = note

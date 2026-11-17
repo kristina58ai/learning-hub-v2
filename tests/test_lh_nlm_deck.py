@@ -59,7 +59,12 @@ class DeckTest(unittest.TestCase):
     def test_next_date_new_deck(self):
         run(self.layer.deck("2026-11-17", self.due_file))
         run(self.layer.deck("2026-11-18", self.due_file))
-        self.assertEqual(sorted(a.title for a in self.decks("ML")), ["ML 2026-11-17", "ML 2026-11-18"])
+        marks = sorted(a.instructions.split(".")[0] for a in self.decks("ML"))
+        self.assertEqual(marks, ["Набор «ML 2026-11-17»", "Набор «ML 2026-11-18»"])
+        for _ in range(3):
+            run(self.layer.deck("2026-11-18", self.due_file))
+        self.assertIn("ML 2026-11-18", [a.title for a in self.decks("ML")])  # готовая получила наше название
+        self.assertEqual(len(self.decks("ML")), 2)
 
     def test_fallback_yesterday(self):
         nb = self.fake.add_notebook("LH · ML")

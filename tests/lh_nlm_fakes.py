@@ -26,7 +26,13 @@ def _id(prefix: str) -> str:
 class FakeExecutor(Executor):
     name = "fake"
 
-    def __init__(self, steps_to_ready: int = 2, language: str = "ru"):
+    #: Как NotebookLM: при готовности артефакт получает своё название вместо нашего (T-12).
+    DEFAULT_TITLES = {"quiz": "Экономика Тест", "flashcards": "Экономика Карточки"}
+
+    def __init__(self, steps_to_ready: int = 2, language: str = "ru", overwrite_title: bool = True,
+                 prompt_in_list: bool = True):
+        self.overwrite_title = overwrite_title
+        self.prompt_in_list = prompt_in_list
         self.opened = False
         self.closed = False
         self.calls: List[str] = []
@@ -61,6 +67,8 @@ class FakeExecutor(Executor):
             if a.status in ("pending", "in_progress"):
                 self.progress[a.id] = self.progress.get(a.id, 0) + 1
                 a.status = "completed" if self.progress[a.id] >= self.steps_to_ready else "in_progress"
+                if a.status == "completed" and self.overwrite_title:
+                    a.title = self.DEFAULT_TITLES.get(a.kind, a.title)
 
     def add_notebook(self, title: str, sources: int = 0) -> NotebookInfo:
         nb = NotebookInfo(_id("nb"), title, sources)
@@ -119,11 +127,14 @@ class FakeExecutor(Executor):
     async def list_artifacts(self, notebook_id: str, kind: str) -> List[ArtifactInfo]:
         self._hit("list_artifacts")
         self._advance(notebook_id)
-        return [a for a in self.artifacts.get(notebook_id, []) if a.kind == kind]
+        arts = [a for a in self.artifacts.get(notebook_id, []) if a.kind == kind]
+        if not self.prompt_in_list:
+            return [ArtifactInfo(a.id, a.title, a.kind, a.status, "") for a in arts]
+        return arts
 
     async def generate(self, notebook_id: str, kind: str, instructions: str) -> ArtifactInfo:
         self._hit("generate")
-        a = ArtifactInfo(_id("art"), f"Без названия ({kind})", kind, "pending")
+        a = ArtifactInfo(_id("art"), f"Без названия ({kind})", kind, "pending", instructions)
         a.instructions = instructions  # type: ignore[attr-defined]
         self.artifacts.setdefault(notebook_id, []).append(a)
         return a
