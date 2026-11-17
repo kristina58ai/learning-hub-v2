@@ -74,6 +74,20 @@ class MaterialsTest(unittest.TestCase):
         nb = next(iter(fake.notebooks))
         self.assertEqual(len([a for a in fake.artifacts[nb] if a.kind == "quiz"]), 1)
 
+    def test_content_not_yet_downloadable_is_in_progress(self):
+        from lh_nlm.response import LayerError
+
+        run(self.layer.materials("ML", "Тема"))
+        run(self.layer.materials("ML", "Тема"))
+        self.fake.fail["download_artifact"] = [LayerError("unavailable", "ещё не отдаётся")]
+        r = run(self.layer.materials("ML", "Тема"))
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["data"]["status"], "in_progress")
+        self.assertIn("повтори", r["data"]["quiz"]["note"])
+        r = run(self.layer.materials("ML", "Тема"))
+        self.assertEqual(r["data"]["status"], "ready")
+        self.assertEqual(len(self.quizzes()), 1)
+
     def test_rename_failure_after_ready_is_harmless(self):
         run(self.layer.materials("ML", "Тема"))
         run(self.layer.materials("ML", "Тема"))

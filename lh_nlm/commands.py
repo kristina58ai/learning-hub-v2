@@ -25,6 +25,8 @@ from .response import LayerError, err, ok
 
 #: Сбои связи, при которых конспект уходит в очередь, а не теряется (R-22).
 QUEUE_ON = ("vpn", "login", "limit", "unavailable")
+#: Пауза перед единственным повтором при unavailable (прерывистый permission denied проходит при повторе, T-13).
+RETRY_PAUSE_S = 2.0
 
 
 def order_mark(name: str) -> str:
@@ -102,9 +104,10 @@ class Layer:
             if google and e.kind in ("vpn", "login", "unavailable"):
                 await self._reset()
             if e.kind == "unavailable" and retry_unavailable and attempt == 0 \
-                    and self.budget_s - (time.monotonic() - start) > 5:
+                    and self.budget_s - (time.monotonic() - start) > 5 + RETRY_PAUSE_S:
                 attempt += 1
-                self.log.info("команда %s: повтор после unavailable", name)
+                self.log.info("команда %s: повтор после unavailable через %.0f с", name, RETRY_PAUSE_S)
+                await asyncio.sleep(RETRY_PAUSE_S)
                 continue
             return e.to_response()
 
@@ -229,8 +232,15 @@ class Layer:
                     await ex.rename_artifact(notebook_id, best.id, name)
                 except Exception as e:  # noqa: BLE001 — название косметика, узнаём по метке
                     self.log.info("переименование %s отложено: %s", best.id, e)
+            try:
+                content = await ex.download_artifact(notebook_id, best.id, kind)
+            except LayerError as e:
+                if e.kind != "unavailable":
+                    raise
+                # готово, но содержимое ещё не отдаётся (сразу после сборки) — для вызывающего это «собирается»
+                return {"status": "in_progress", "artifact_id": best.id, "title": name,
+                        "note": "собрано, содержимое ещё не отдаётся — повтори вызов"}
             jobs.drop(k)
-            content = await ex.download_artifact(notebook_id, best.id, kind)
             return {"status": "ready", "artifact_id": best.id, "title": name, "content": content}
         if best is not None and best.status in IN_PROGRESS:
             return {"status": "in_progress", "artifact_id": best.id, "title": name}

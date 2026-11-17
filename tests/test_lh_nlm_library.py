@@ -29,6 +29,18 @@ class TranslateTest(unittest.TestCase):
         self.assertEqual(translate(RPCTimeoutError("slow")).kind, "unavailable")
         self.assertEqual(translate(KeyError("x")).kind, "library")
 
+    def test_transient_live_errors_are_unavailable(self):
+        from notebooklm.exceptions import ArtifactDownloadError, ClientError
+
+        from lh_nlm.executors.library import translate
+
+        denied = translate(ClientError("The server rejected this request (permission denied). If you have multiple"))
+        self.assertEqual((denied.kind, denied.retry), ("unavailable", True))
+        self.assertIn("permission denied", denied.message_ru)
+        self.assertEqual(translate(ClientError("bad request")).kind, "library")
+        dl = translate(ArtifactDownloadError("quiz", details="Failed to fetch content"))
+        self.assertEqual(dl.kind, "unavailable")
+
 
 class AsyncMockNS(SimpleNamespace):
     """Пространство имён с асинхронными методами-подменами."""

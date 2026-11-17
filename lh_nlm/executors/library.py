@@ -25,7 +25,8 @@ def translate(exc: BaseException) -> LayerError:
     """Исключение библиотеки → вид ошибки слоя."""
     if isinstance(exc, LayerError):
         return exc
-    from notebooklm.exceptions import AuthError, NetworkError, RateLimitError
+    from notebooklm.exceptions import (ArtifactDownloadError, ArtifactNotReadyError, AuthError, ClientError,
+                                       NetworkError, RateLimitError)
 
     text = str(exc)
     detail = f"{type(exc).__name__}: {text}"[:500]
@@ -33,6 +34,14 @@ def translate(exc: BaseException) -> LayerError:
         return LayerError("vpn", detail=detail)
     if isinstance(exc, AuthError):
         return LayerError("login", detail=detail)
+    if isinstance(exc, ClientError) and "permission denied" in text.lower():
+        # Прерывистый отказ, пока в блокноте что-то собирается; повтор проходит (живой прогон 17.11, T-13).
+        return LayerError("unavailable", "NotebookLM отклонил запрос (permission denied) — обычно проходит при "
+                                         "повторе; если повторяется — проверь вход в Google", retry=True,
+                          detail=detail)
+    if isinstance(exc, (ArtifactDownloadError, ArtifactNotReadyError)):
+        return LayerError("unavailable", "Материал собран, но содержимое ещё не отдаётся — повтори вызов",
+                          retry=True, detail=detail)
     if isinstance(exc, RateLimitError):
         retry_after = getattr(exc, "retry_after", None)
         msg = "Лимит NotebookLM исчерпан" + (f" — повтор через {int(retry_after)} с" if retry_after else "") + \
