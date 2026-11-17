@@ -236,15 +236,19 @@ class LibraryExecutor(Executor):
 
         res = await self.c.artifacts.generate_mind_map(notebook_id, language=language, instructions=instructions)
         tree = res.mind_map if isinstance(res.mind_map, dict) else {}
+        named = ""
         if res.note_id:
             try:
                 await self.c.mind_maps.rename(notebook_id, res.note_id, title, kind=MindMapKind.NOTE_BACKED,
                                               return_object=False)
-            except Exception as exc:  # noqa: BLE001 — карта есть, название поставим при следующем вызове
-                e = translate(exc)
-                if e.kind in ("vpn", "login", "unavailable"):
-                    raise e
-        return MindMapInfo(res.note_id or "", title, tree)
+                named = title
+            except Exception:  # noqa: BLE001 — карта есть; не бросаем, иначе повтор команды сделает вторую
+                named = ""
+        return MindMapInfo(res.note_id or "", named, tree)
+
+    @_translated
+    async def rename_mind_map(self, notebook_id: str, mind_map_id: str, title: str) -> None:
+        await self.c.mind_maps.rename(notebook_id, mind_map_id, title, return_object=False)
 
     @_translated
     async def notebook_metadata(self, notebook_id: str) -> Dict[str, Any]:

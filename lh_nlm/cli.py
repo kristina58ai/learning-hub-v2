@@ -18,6 +18,7 @@ from typing import Callable, List, Optional
 
 from .commands import Layer
 from .config import quiet_libraries
+from .response import err
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -60,7 +61,13 @@ async def _dispatch(layer: Layer, a: argparse.Namespace) -> dict:
     if c == "source_add":
         return await layer.source_add(a.course, a.target)
     if c == "conspect_save":
-        text = a.text if a.text is not None else Path(a.text_file).read_text(encoding="utf-8")
+        if a.text is not None:
+            text = a.text
+        else:
+            try:
+                text = Path(a.text_file).read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as e:
+                return err("library", f"Файл конспекта не прочитан: {e}", retry=False)
         return await layer.conspect_save(a.course, a.topic, text, a.day)
     if c == "materials":
         return await layer.materials(a.course, a.topic)

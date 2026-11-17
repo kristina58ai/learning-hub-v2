@@ -119,7 +119,11 @@ class Executor(ABC):
     @abstractmethod
     async def generate_mind_map(self, notebook_id: str, instructions: str, title: str,
                                 language: str = "ru") -> MindMapInfo:
-        """Майнд-карта собирается сразу (синхронно) и получает название title."""
+        """Майнд-карта собирается сразу (синхронно); название title — если переименование прошло, иначе прежнее.
+        Сбой переименования не бросается: карта уже создана, повтор команды не должен делать вторую."""
+
+    @abstractmethod
+    async def rename_mind_map(self, notebook_id: str, mind_map_id: str, title: str) -> None: ...
 
     @abstractmethod
     async def notebook_metadata(self, notebook_id: str) -> Dict[str, Any]:

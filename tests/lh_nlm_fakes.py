@@ -110,7 +110,8 @@ class FakeExecutor(Executor):
 
     async def add_source(self, notebook_id: str, target: str, is_file: bool) -> SourceInfo:
         self._hit("add_source")
-        s = SourceInfo(_id("src"), target.rsplit("/", 1)[-1] or target, None if is_file else target, "processing")
+        title = os.path.basename(target) if is_file else (target.rsplit("/", 1)[-1] or target)
+        s = SourceInfo(_id("src"), title, None if is_file else target, "processing")
         self.sources.setdefault(notebook_id, []).append(s)
         return s
 
@@ -166,9 +167,19 @@ class FakeExecutor(Executor):
     async def generate_mind_map(self, notebook_id: str, instructions: str, title: str,
                                 language: str = "ru") -> MindMapInfo:
         self._hit("generate_mind_map")
-        m = MindMapInfo(_id("mm"), title, {"name": title, "children": [{"name": "идея"}]})
+        m = MindMapInfo(_id("mm"), "Майнд-карта", {"name": title, "children": [{"name": "идея"}]})
         self.mind_maps.setdefault(notebook_id, []).append(m)
-        return m
+        try:
+            await self.rename_mind_map(notebook_id, m.id, title)
+        except Exception:  # как исполнитель-библиотека: сбой переименования не бросается
+            pass
+        return MindMapInfo(m.id, m.title, m.tree)
+
+    async def rename_mind_map(self, notebook_id: str, mind_map_id: str, title: str) -> None:
+        self._hit("rename_mind_map")
+        for m in self.mind_maps.get(notebook_id, []):
+            if m.id == mind_map_id:
+                m.title = title
 
     async def notebook_metadata(self, notebook_id: str) -> Dict[str, Any]:
         self._hit("notebook_metadata")

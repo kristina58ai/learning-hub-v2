@@ -77,36 +77,45 @@ class Layer:
 
     # --- обёртка ---
     async def run(self, name: str, body: Callable[[Executor], Awaitable[Any]], *, google: bool = True,
-                  retry_unavailable: bool = True) -> Dict[str, Any]:
+                  retry_unavailable: bool = True, budget_s: Optional[float] = None) -> Dict[str, Any]:
+        """Подключение (шлюз и вход ловятся здесь; в сервере — один раз, дальше вид ошибки даёт сам вызов) →
+        тело → единый ответ. Один повтор через 2 с: при unavailable и при неизвестном сбое (AS §7.3 «library —
+        прочее после одного повтора»); своя проверка (LayerError library) не повторяется."""
+        budget = self.budget_s if budget_s is None else budget_s
         start = time.monotonic()
         attempt = 0
         self.log.info("команда %s: начало", name)
         while True:
-            remaining = self.budget_s - (time.monotonic() - start)
+            remaining = budget - (time.monotonic() - start)
+            unknown = False
             try:
                 if remaining <= 0:
                     raise asyncio.TimeoutError()
                 if google:
                     ex = await asyncio.wait_for(self._connect(), timeout=remaining)
-                    remaining = self.budget_s - (time.monotonic() - start)
+                    remaining = budget - (time.monotonic() - start)
                     data = await asyncio.wait_for(body(ex), timeout=max(remaining, 0.001))
                 else:
                     data = await asyncio.wait_for(body(None), timeout=remaining)  # type: ignore[arg-type]
                 self.log.info("команда %s: ок за %.1f с", name, time.monotonic() - start)
                 return ok(data)
             except asyncio.TimeoutError:
-                e = LayerError("unavailable",
-                               f"Команда {name} не уложилась в {int(self.budget_s)} с — NotebookLM отвечает медленно, "
-                               "повтори позже", retry=True)
+                if google:
+                    e = LayerError("unavailable", f"Команда {name} не уложилась в {int(self.budget_s)} с — NotebookLM "
+                                                  "отвечает медленно, повтори позже", retry=True)
+                else:
+                    e = LayerError("sync", f"Команда {name} не уложилась в {int(self.budget_s)} с — нет связи "
+                                           "с GitHub? Повтори позже", retry=True)
             except Exception as exc:  # noqa: BLE001 — всё превращается в вид ошибки
+                unknown = not isinstance(exc, LayerError)
                 e = health_mod.classify(exc)
             self.log.warning("команда %s: %s (%s)", name, e.kind, e.detail or e.message_ru)
             if google and e.kind in ("vpn", "login", "unavailable"):
                 await self._reset()
-            if e.kind == "unavailable" and retry_unavailable and attempt == 0 \
-                    and self.budget_s - (time.monotonic() - start) > 5 + RETRY_PAUSE_S:
+            retryable = (e.kind == "unavailable" and retry_unavailable) or (google and unknown and e.kind == "library")
+            if retryable and attempt == 0 and budget - (time.monotonic() - start) > 5 + RETRY_PAUSE_S:
                 attempt += 1
-                self.log.info("команда %s: повтор после unavailable через %.0f с", name, RETRY_PAUSE_S)
+                self.log.info("команда %s: повтор после %s через %.0f с", name, e.kind, RETRY_PAUSE_S)
                 await asyncio.sleep(RETRY_PAUSE_S)
                 continue
             return e.to_response()
@@ -146,11 +155,12 @@ class Layer:
                 raise LayerError("library", "Источник — ссылка http(s) или путь к существующему файлу", retry=False)
             nb, _ = await self.course_notebook(ex, course)
             sources = await ex.list_sources(nb.id)
-            if not is_file:
-                for s in sources:
-                    if s.url and s.url.rstrip("/") == target_s.rstrip("/"):
-                        return {"course": course, "notebook_id": nb.id, "source_id": s.id, "title": s.title,
-                                "status": "exists", "sources_count": len(sources), "warning": None}
+            for s in sources:
+                same = (s.url and s.url.rstrip("/") == target_s.rstrip("/")) if not is_file \
+                    else (not s.url and s.title in (Path(target_s).name, Path(target_s).stem))
+                if same:
+                    return {"course": course, "notebook_id": nb.id, "source_id": s.id, "title": s.title,
+                            "status": "exists", "sources_count": len(sources), "warning": None}
             if len(sources) >= SOURCE_LIMIT:
                 raise LayerError("limit", f"В блокноте курса уже {len(sources)} источников — предел бесплатного плана "
                                           f"({SOURCE_LIMIT}). Новый источник не добавлен", retry=False)
@@ -200,8 +210,9 @@ class Layer:
         reason = r["error"]
         try:
             path = outbox.put(course, topic, title, text)
-        except LayerError as e:
-            return err("library", f"{reason['message_ru']}. Конспект не сохранён и в очередь: {e.message_ru} — "
+        except (LayerError, OSError) as e:
+            why = e.message_ru if isinstance(e, LayerError) else f"запись не удалась ({e})"
+            return err("library", f"{reason['message_ru']}. Конспект не сохранён и в очередь: {why} — "
                                   "сохрани текст вручную", retry=False)
         self.log.info("conspect_save: в outbox %s (%s)", path.name, reason["kind"])
         return ok({"status": "queued", "course": course, "title": title, "outbox_file": path.name,
@@ -252,6 +263,29 @@ class Layer:
             res["note"] = note
         return res
 
+    async def _mind_map(self, ex: Executor, notebook_id: str, topic: str) -> Dict[str, Any]:
+        """Майнд-карта «<тема> · карта» без дубля: по названию или по номеру из реестра (переименование могло не
+        пройти — T-13); сборка синхронная, номер в реестр — сразу после неё, до переименования."""
+        name = f"{topic} · карта"
+        k = jobs.key(notebook_id, "mind_map", name)
+        known = jobs.get(k)
+        mm = next((m for m in await ex.list_mind_maps(notebook_id) if m.title == name or (known and m.id == known)),
+                  None)
+        if mm is None:
+            mm = await ex.generate_mind_map(
+                notebook_id, f"Схема по теме «{topic}»: ключевые идеи и связи между ними. На русском языке.", name, "ru")
+            if mm.id:
+                jobs.put(k, mm.id)
+        if mm.title != name and mm.id:
+            try:
+                await ex.rename_mind_map(notebook_id, mm.id, name)
+                mm.title = name
+            except Exception as e:  # noqa: BLE001 — карта есть, название поставим при следующем вызове
+                self.log.info("переименование карты %s отложено: %s", mm.id, e)
+        if mm.title == name:
+            jobs.drop(k)
+        return {"status": "ready", "id": mm.id, "title": name, "tree": mm.tree}
+
     async def materials(self, course: str, topic: str) -> Dict[str, Any]:
         """Материалы урока до урока (R-23): тест и майнд-карта по теме, на русском. Повторный вызов — проверка."""
         async def body(ex: Executor):
@@ -263,13 +297,7 @@ class Layer:
             quiz = await self.order_or_check(
                 ex, nb.id, "quiz", f"{t} · тест",
                 f"Вопросы для мини-теста по теме «{t}». Только эта тема. Всё на русском языке.")
-            map_name = f"{t} · карта"
-            mm = next((m for m in await ex.list_mind_maps(nb.id) if m.title == map_name), None)
-            if mm is None:
-                mm = await ex.generate_mind_map(
-                    nb.id, f"Схема по теме «{t}»: ключевые идеи и связи между ними. На русском языке.",
-                    map_name, "ru")
-            mind_map = {"status": "ready", "id": mm.id, "title": mm.title, "tree": mm.tree}
+            mind_map = await self._mind_map(ex, nb.id, t)
             status = "ready" if quiz["status"] == "ready" else quiz["status"]
             return {"course": course, "topic": t, "notebook_id": nb.id, "status": status,
                     "quiz": quiz, "mind_map": mind_map}
@@ -285,10 +313,16 @@ class Layer:
             d = date.fromisoformat(day) if day else date.today()
         except ValueError:
             return err("library", f"Дата колоды — в виде ГГГГ-ММ-ДД, получено «{day}»", retry=False)
+        started = time.monotonic()
         try:
-            courses = [c for c in due_mod.load(d.isoformat(), due_file, due) if c["topics"]]
+            # lh due — отдельный процесс; в потоке, чтобы не держать цикл событий сервера; его время — из бюджета
+            loaded = await asyncio.to_thread(due_mod.load, d.isoformat(), due_file, due)
+            courses = [c for c in loaded if c["topics"]]
         except LayerError as e:
             return e.to_response()
+        except Exception as e:  # noqa: BLE001 — единый ответ и при неожиданном сбое чтения
+            return err("library", f"Темы со сроком не получены: {type(e).__name__} — передай их файлом --due-file",
+                       retry=False)
         if not courses:
             return ok({"date": d.isoformat(), "status": "nothing_due", "decks": [],
                        "message_ru": "Тем со сроком нет — колода на этот день не нужна"})
@@ -296,13 +330,18 @@ class Layer:
 
         async def body(ex: Executor):
             await ex.ensure_language("ru")
+            notebooks = {nb.title: nb for nb in await ex.list_notebooks()}  # один запрос на все курсы
             decks = []
             for c in courses:
-                nb, _ = await self.course_notebook(ex, c["course"])
+                title = notebook_title(c["course"])
+                nb = notebooks.get(title) or await ex.create_notebook(title)
+                notebooks[title] = nb
                 name = f"{c['course']} {d.isoformat()}"
                 topics = ", ".join(f"«{t}»" for t in c["topics"])
                 arts = await ex.list_artifacts(nb.id, "flashcards")
-                prev = [a.title for a in arts if a.title == f"{c['course']} {yesterday}" and a.status == DONE]
+                y_name = f"{c['course']} {yesterday}"
+                prev = [y_name for a in arts if a.status == DONE
+                        and (a.title == y_name or order_mark(y_name) in (a.prompt or ""))]
                 res = await self.order_or_check(
                     ex, nb.id, "flashcards", name,
                     f"Карточки для вечернего повторения по темам: {topics}. Только эти темы. Всё на русском языке.",
@@ -316,7 +355,7 @@ class Layer:
             overall = "ready" if statuses == {"ready"} else ("ordered" if "ordered" in statuses else "in_progress")
             return {"date": d.isoformat(), "status": overall, "decks": decks}
 
-        return await self.run("deck", body)
+        return await self.run("deck", body, budget_s=self.budget_s - (time.monotonic() - started))
 
     async def export(self, course: str) -> Dict[str, Any]:
         """Выгрузка блокнота курса для ручного хранения (D-09, AS §12.6): заметки .md, список источников,
@@ -378,7 +417,7 @@ class Layer:
 
         async def body(ex: Executor):
             notes = []
-            for path in files:
+            for path in outbox.pending():  # заново: при повторе уже отправленных файлов нет
                 q = outbox.read(path)
                 res = await self._save_note(ex, q.course, q.title, q.text)
                 path.unlink()

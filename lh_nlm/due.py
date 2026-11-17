@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -14,7 +15,7 @@ from typing import Any, Dict, List, Optional
 from .response import LayerError
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-LH_TIMEOUT_S = 20
+LH_TIMEOUT_S = 15  # входит в бюджет команды deck (~60 с)
 
 
 def parse(raw: Any) -> List[Dict[str, Any]]:
@@ -47,9 +48,12 @@ def load(day: str, due_file: Optional[str] = None, due_list: Optional[Any] = Non
             return parse(json.loads(Path(due_file).read_text(encoding="utf-8")))
         except (OSError, ValueError) as e:
             raise LayerError("library", f"Файл тем со сроком не прочитан: {e}", retry=False)
+    env = dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8")  # вывод lh — UTF-8, не кодировка Windows
     try:
+        # stdin=DEVNULL: под MCP-сервером вход — канал протокола, дочерний процесс его не читает
         proc = subprocess.run([sys.executable, "-m", "lh", "due", day, "--json"], cwd=str(REPO_ROOT),
-                              capture_output=True, text=True, encoding="utf-8", timeout=LH_TIMEOUT_S)
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", env=env, timeout=LH_TIMEOUT_S)
     except (OSError, subprocess.TimeoutExpired) as e:
         raise LayerError("library", f"Расписание хаба (lh) не ответило: {e} — передай темы файлом --due-file",
                          retry=False)
@@ -58,6 +62,6 @@ def load(day: str, due_file: Optional[str] = None, due_list: Optional[Any] = Non
         raise LayerError("library", "Расписание хаба (lh) недоступно — передай темы со сроком файлом --due-file",
                          retry=False, detail=tail[0][:300])
     try:
-        return parse(json.loads(proc.stdout))
-    except ValueError as e:
+        return parse(json.loads(proc.stdout or ""))
+    except (ValueError, TypeError) as e:
         raise LayerError("library", f"Ответ lh due не по контракту: {e}", retry=False)

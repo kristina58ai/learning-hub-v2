@@ -16,7 +16,7 @@ from typing import Dict, List, Optional, Tuple
 from .config import data_dir, machine_name
 from .response import LayerError
 
-GIT_TIMEOUT_S = 30
+GIT_TIMEOUT_S = 20  # push — вдвое; вместе укладываются в бюджет команды ~60 с
 
 
 def _env() -> Dict[str, str]:
@@ -27,8 +27,9 @@ def _env() -> Dict[str, str]:
 
 def git(repo: Path, *args: str, timeout: int = GIT_TIMEOUT_S) -> subprocess.CompletedProcess:
     try:
-        return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, encoding="utf-8",
-                              errors="replace", env=_env(), timeout=timeout)
+        # stdin=DEVNULL: под MCP-сервером вход — канал протокола; git его не читает и ничего не спрашивает
+        return subprocess.run(["git", "-C", str(repo), *args], stdin=subprocess.DEVNULL, capture_output=True,
+                              text=True, encoding="utf-8", errors="replace", env=_env(), timeout=timeout)
     except FileNotFoundError:
         raise LayerError("sync", "Git не найден на компьютере — синхронизация невозможна", retry=False)
     except subprocess.TimeoutExpired:
