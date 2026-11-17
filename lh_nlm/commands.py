@@ -8,15 +8,18 @@ from __future__ import annotations
 
 import asyncio
 import time
+from datetime import date
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, Optional
 
 from . import health as health_mod
+from . import outbox
 from .config import COMMAND_BUDGET_S, SOURCE_LIMIT, SOURCE_WARN_FROM, get_logger, notebook_title
 from .executors.base import Executor
-from .response import LayerError, ok
+from .response import LayerError, err, ok
 
-Body = Callable[[], Awaitable[Any]]
+#: Сбои связи, при которых конспект уходит в очередь, а не теряется (R-22).
+QUEUE_ON = ("vpn", "login", "limit", "unavailable")
 
 
 class Layer:
@@ -141,3 +144,66 @@ class Layer:
                     "status": s.status or "added", "sources_count": count, "warning": warning}
 
         return await self.run("source_add", body)
+
+    @staticmethod
+    def conspect_title(topic: str, day: Optional[str] = None) -> str:
+        topic = (topic or "").strip()
+        if not topic:
+            raise LayerError("library", "Не указана тема конспекта")
+        return f"{topic} · {day or date.today().isoformat()}"
+
+    async def _save_note(self, ex: Executor, course: str, title: str, text: str) -> Dict[str, Any]:
+        """Заметка-конспект без дубля: заметка с тем же заголовком уже есть — не создаём вторую."""
+        nb, _ = await self.course_notebook(ex, course)
+        for n in await ex.list_notes(nb.id):
+            if n.title == title:
+                return {"status": "exists", "course": course, "notebook_id": nb.id, "note_id": n.id, "title": title}
+        n = await ex.create_note(nb.id, title, text)
+        return {"status": "saved", "course": course, "notebook_id": nb.id, "note_id": n.id, "title": title}
+
+    async def conspect_save(self, course: str, topic: str, text: str, day: Optional[str] = None) -> Dict[str, Any]:
+        """Конспект урока заметкой в блокнот курса (R-12). NotebookLM недоступен — в outbox, урок идёт дальше (R-22)."""
+        try:
+            title = self.conspect_title(topic, day)
+            notebook_title(course)
+            if not (text or "").strip():
+                raise LayerError("library", "Пустой конспект — нечего сохранять", retry=False)
+        except LayerError as e:
+            return e.to_response()
+
+        async def body(ex: Executor):
+            return await self._save_note(ex, course, title, text)
+
+        r = await self.run("conspect_save", body)
+        if r["ok"] or r["error"]["kind"] not in QUEUE_ON:
+            return r
+        reason = r["error"]
+        try:
+            path = outbox.put(course, topic, title, text)
+        except LayerError as e:
+            return err("library", f"{reason['message_ru']}. Конспект не сохранён и в очередь: {e.message_ru} — "
+                                  "сохрани текст вручную", retry=False)
+        self.log.info("conspect_save: в outbox %s (%s)", path.name, reason["kind"])
+        return ok({"status": "queued", "course": course, "title": title, "outbox_file": path.name,
+                   "reason": reason["kind"], "message_ru": f"{reason['message_ru']}. Конспект в очереди — "
+                                                           "уйдёт командой outbox_flush, когда доступ вернётся"})
+
+    async def outbox_flush(self) -> Dict[str, Any]:
+        """Отправить конспекты из outbox; отправленный файл удаляется. Пусто — без обращения к Google."""
+        try:
+            files = outbox.pending()
+        except LayerError as e:
+            return e.to_response()
+        if not files:
+            return ok({"sent": 0, "left": 0, "notes": []})
+
+        async def body(ex: Executor):
+            notes = []
+            for path in files:
+                q = outbox.read(path)
+                res = await self._save_note(ex, q.course, q.title, q.text)
+                path.unlink()
+                notes.append(res)
+            return {"sent": len(notes), "left": len(outbox.pending()), "notes": notes}
+
+        return await self.run("outbox_flush", body)
