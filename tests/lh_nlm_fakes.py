@@ -6,7 +6,12 @@
 from __future__ import annotations
 
 import itertools
+import os
+import tempfile
 from typing import Any, Dict, List
+
+# Тесты не пишут в настоящую локальную папку слоя (журнал, выгрузка): своя временная.
+os.environ["LH_LOCAL"] = tempfile.mkdtemp(prefix="lh-nlm-tests-")
 
 from lh_nlm.executors.base import (ArtifactInfo, Executor, MindMapInfo, NoteInfo, NotebookInfo,
                                    SourceInfo)
