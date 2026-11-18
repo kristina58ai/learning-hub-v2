@@ -85,6 +85,19 @@ class TaskXmlTests(unittest.TestCase):
             self.assertIn(raw[:2], (b"\xff\xfe", b"\xfe\xff"))
             self.assertIn("продление входа", raw.decode("utf-16"))
 
+    def test_evening_task_has_no_vpn_trigger_and_gets_data(self):
+        with self.assertRaises(SetupError):
+            win_tasks.build_task_xml("evening", ROOT, SID, dt.date(2026, 11, 18))
+        task = parse(win_tasks.build_task_xml("evening", ROOT, SID, dt.date(2026, 11, 18),
+                                              data=Path("C:/Coding/Learning-hub-data")))
+        triggers = task.find("t:Triggers", NS)
+        self.assertEqual(tags(triggers), ["CalendarTrigger"])
+        self.assertEqual(triggers.findtext("t:CalendarTrigger/t:StartBoundary", namespaces=NS), "2026-11-18T21:00:00")
+        self.assertEqual(task.findtext("t:Settings/t:ExecutionTimeLimit", namespaces=NS), "PT30M")
+        args = task.findtext("t:Actions/t:Exec/t:Arguments", namespaces=NS)
+        self.assertEqual(args, f'"{ROOT}\\setup\\evening.py" --data "{Path("C:/Coding/Learning-hub-data")}"')
+        self.assertEqual(task.findtext("t:RegistrationInfo/t:URI", namespaces=NS), "\\Learning-hub\\evening")
+
     def test_bad_network_name_and_unknown_task(self):
         with self.assertRaises(SetupError):
             win_tasks.vpn_subscription("x']] or *[")

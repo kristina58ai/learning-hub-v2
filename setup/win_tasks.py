@@ -35,12 +35,23 @@ VPN_NETWORK = "happ-default-tun"
 RESULT_WORDS = {0: "ок", 1: "ошибка слоя — вид и текст в журнале", 2: "неверный вызов команды",
                 267009: "идёт сейчас", 267011: "ещё не запускалось"}
 
-TASKS: Dict[str, Dict[str, str]] = {
+TASKS: Dict[str, Dict[str, object]] = {
     "auth-refresh": {
         "description": "Learning-hub: продление входа в Google (lh_nlm auth_refresh) — ежедневно 20:45, пропущенное — "
                        "при первой возможности, и при подключении VPN (D-40)",
         "arguments": "-m lh_nlm auth_refresh",
         "time": "20:45",
+        "vpn_trigger": True,
+        "time_limit": "PT5M",
+    },
+    "evening": {
+        "description": "Learning-hub: колоды на сегодня и материалы следующего учебного дня (setup\\evening.py) — "
+                       "ежедневно 21:00, пропущенное — при первой возможности (AS §8.1 шаг 7, D-18)",
+        "arguments": '"{root}\\setup\\evening.py" --data "{data}"',
+        "time": "21:00",
+        "vpn_trigger": False,
+        "time_limit": "PT30M",
+        "needs_data": True,
     },
 }
 
@@ -68,10 +79,19 @@ def _sub(parent: ET.Element, tag: str, text: Optional[str] = None) -> ET.Element
     return el
 
 
-def build_task_xml(name: str, root: Path, sid: str, start_day: dt.date, network: str = VPN_NETWORK,
-                   hourly: bool = False) -> str:
-    """XML задания Планировщика (схема 1.2). Порядок элементов триггеров — как требует схема."""
+def task_arguments(name: str, root: Path, data: Optional[Path] = None) -> str:
     spec = TASKS[name]
+    if spec.get("needs_data") and data is None:
+        raise SetupError(f"заданию {name} нужна папка данных: --data C:\\Coding\\Learning-hub-data")
+    return str(spec["arguments"]).format(root=str(Path(root)), data=str(Path(data)) if data else "")
+
+
+def build_task_xml(name: str, root: Path, sid: str, start_day: dt.date, network: str = VPN_NETWORK,
+                   hourly: bool = False, data: Optional[Path] = None) -> str:
+    """XML задания Планировщика (схема 1.2). Порядок элементов триггеров — как требует схема."""
+    task_path(name)
+    spec = TASKS[name]
+    arguments = task_arguments(name, root, data)
     ET.register_namespace("", TASK_NS)
     task = ET.Element(f"{{{TASK_NS}}}Task", {"version": "1.2"})
     info = _sub(task, "RegistrationInfo")
@@ -90,10 +110,11 @@ def build_task_xml(name: str, root: Path, sid: str, start_day: dt.date, network:
     _sub(cal, "Enabled", "true")
     by_day = _sub(cal, "ScheduleByDay")
     _sub(by_day, "DaysInterval", "1")
-    ev = _sub(triggers, "EventTrigger")
-    _sub(ev, "Enabled", "true")
-    _sub(ev, "Subscription", vpn_subscription(network))
-    _sub(ev, "Delay", "PT1M")
+    if spec.get("vpn_trigger"):
+        ev = _sub(triggers, "EventTrigger")
+        _sub(ev, "Enabled", "true")
+        _sub(ev, "Subscription", vpn_subscription(network))
+        _sub(ev, "Delay", "PT1M")
 
     principal = _sub(_sub(task, "Principals"), "Principal")
     principal.set("id", "Author")
@@ -110,15 +131,15 @@ def build_task_xml(name: str, root: Path, sid: str, start_day: dt.date, network:
     _sub(idle, "StopOnIdleEnd", "false")
     _sub(idle, "RestartOnIdle", "false")
     for tag, value in (("AllowStartOnDemand", "true"), ("Enabled", "true"), ("Hidden", "false"),
-                       ("RunOnlyIfIdle", "false"), ("WakeToRun", "false"), ("ExecutionTimeLimit", "PT5M"),
-                       ("Priority", "7")):
+                       ("RunOnlyIfIdle", "false"), ("WakeToRun", "false"),
+                       ("ExecutionTimeLimit", str(spec["time_limit"])), ("Priority", "7")):
         _sub(st, tag, value)
 
     actions = _sub(task, "Actions")
     actions.set("Context", "Author")
     exe = _sub(actions, "Exec")
     _sub(exe, "Command", str(Path(root) / ".venv" / "Scripts" / "pythonw.exe"))
-    _sub(exe, "Arguments", spec["arguments"])
+    _sub(exe, "Arguments", arguments)
     _sub(exe, "WorkingDirectory", str(Path(root)))
     return '<?xml version="1.0" encoding="UTF-16"?>\n' + ET.tostring(task, encoding="unicode")
 
@@ -190,19 +211,29 @@ def _local_copy(name: str) -> Path:
 
 
 def install(name: str, hourly: bool, runner: Runner = run, root: Optional[Path] = None,
-            today: Optional[dt.date] = None, network: str = VPN_NETWORK) -> List[str]:
+            today: Optional[dt.date] = None, network: str = VPN_NETWORK, data: Optional[Path] = None) -> List[str]:
+    task_path(name)
     root = root or code_root()
     pyw = Path(root) / ".venv" / "Scripts" / "pythonw.exe"
     if not pyw.is_file():
         raise SetupError(f"нет окружения слоя ({pyw}) — сначала `layer_venv.py create`")
+    notes: List[str] = []
+    if TASKS[name].get("needs_data"):
+        if data is None or not (Path(data) / ".machine").is_file():
+            raise SetupError(f"заданию {name} нужна подготовленная папка данных (--data, с .machine — lh init)")
+        if not (Path(root) / "setup" / "evening.py").is_file():
+            notes.append(f"внимание: в {root} ещё нет setup\\evening.py — задание заработает, когда ветка "
+                         "«Роли и установка» вольётся в main и основная папка кода подтянется")
     xml_file = write_task_xml(build_task_xml(name, Path(root), current_sid(runner), today or dt.date.today(),
-                                             network, hourly), _local_copy(name))
+                                             network, hourly, data), _local_copy(name))
     r = runner(schtasks_create(name, xml_file), encoding=oem_encoding())
     if r.returncode != 0:
         raise SetupError(f"schtasks /create не прошёл (код {r.returncode}): {(r.stderr or r.stdout or '').strip()}")
-    return [f"задание поставлено: {task_path(name)}", f"копия XML: {xml_file}",
-            "триггеры: ежедневно " + TASKS[name]["time"] + (" + раз в час" if hourly else "")
-            + f", пропущенный — при первой возможности, подключение сети «{network}» + 1 мин"]
+    trig = "триггеры: ежедневно " + str(TASKS[name]["time"]) + (" + раз в час" if hourly else "") + \
+        ", пропущенный — при первой возможности"
+    if TASKS[name].get("vpn_trigger"):
+        trig += f", подключение сети «{network}» + 1 мин"
+    return [f"задание поставлено: {task_path(name)}", f"копия XML: {xml_file}", trig] + notes
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -213,10 +244,12 @@ def _parser() -> argparse.ArgumentParser:
     s = sub.add_parser("xml")
     s.add_argument("name")
     s.add_argument("--hourly", action="store_true")
+    s.add_argument("--data", help="папка данных (для задания evening)")
     s.add_argument("--out")
     s = sub.add_parser("install")
     s.add_argument("name")
     s.add_argument("--hourly", action="store_true")
+    s.add_argument("--data", help="папка данных (для задания evening)")
     s = sub.add_parser("status")
     s.add_argument("name", nargs="?", default="auth-refresh")
     for cmd in ("run", "remove"):
@@ -231,7 +264,8 @@ def _main(argv: List[str]) -> int:
     a = _parser().parse_args(argv)
     root = Path(a.code_root) if a.code_root else code_root()
     if a.command == "xml":
-        text = build_task_xml(a.name, root, current_sid(), dt.date.today(), a.vpn_network, a.hourly)
+        text = build_task_xml(a.name, root, current_sid(), dt.date.today(), a.vpn_network, a.hourly,
+                              Path(a.data) if a.data else None)
         if a.out:
             say(f"записано: {write_task_xml(text, Path(a.out))}")
         else:
@@ -260,7 +294,7 @@ def _main(argv: List[str]) -> int:
         return 0
     refuse_in_app()
     if a.command == "install":
-        say(*install(a.name, a.hourly, root=root, network=a.vpn_network))
+        say(*install(a.name, a.hourly, root=root, network=a.vpn_network, data=Path(a.data) if a.data else None))
         return 0
     if a.command == "run":
         r = run(schtasks_run(a.name), encoding=oem_encoding())
