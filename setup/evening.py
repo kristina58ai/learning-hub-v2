@@ -49,6 +49,27 @@ def make_call(python: str, root: Path, env: Dict[str, str], timeout: float = CAL
     return call
 
 
+def deck_recorded(data: Optional[Path], course: str, day: str) -> bool:
+    """Есть ли в журнале (любой машины) deck_ordered или deck_ready этого курса за дату (D-47): тогда сбой вызова
+    в 21:00 не значит, что колода не собралась, — deck_failed не пишем, иначе снимем покрытие тем за эту дату."""
+    if data is None:
+        return False
+    for f in sorted((Path(data) / "journal").glob(f"*/{day[:7]}.jsonl")):
+        try:
+            lines = f.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                continue  # оборванная строка — пропускаем, как и lh
+            if (isinstance(ev, dict) and ev.get("type") in ("deck_ordered", "deck_ready") and ev.get("course") == course
+                    and str((ev.get("data") or {}).get("date")) == day):
+                return True
+    return False
+
+
 def _kind(resp: Dict[str, Any]) -> str:
     return str((resp.get("error") or {}).get("kind") or "")
 
@@ -62,7 +83,8 @@ def _record(call: Call, etype: str, course: str, day: str, topics: List[str], re
 
 
 def run_evening(call: Call, day: dt.date, wait_ready_s: float = 300.0, sleep: Callable[[float], None] = time.sleep,
-                clock: Callable[[], float] = time.monotonic, due_dir: Optional[Path] = None) -> Dict[str, Any]:
+                clock: Callable[[], float] = time.monotonic, due_dir: Optional[Path] = None,
+                data: Optional[Path] = None) -> Dict[str, Any]:
     d = day.isoformat()
     report: Dict[str, Any] = {"date": d, "steps": [], "events": [], "materials": [], "errors": []}
 
@@ -89,6 +111,9 @@ def run_evening(call: Call, day: dt.date, wait_ready_s: float = 300.0, sleep: Ca
         if not deck.get("ok"):
             report["errors"].append(f"deck: {_kind(deck)} — {(deck.get('error') or {}).get('message_ru')}")
             for c in courses:  # не собралась — темы остаются к следующей колоде, вечером — вчерашняя (R-14)
+                if deck_recorded(data, c["course"], d):
+                    report["steps"].append({"deck_failed_skipped": c["course"]})  # колоду за дату уже заказал чат (D-47)
+                    continue
                 _record(call, "deck_failed", c["course"], d, topics_of[c["course"]], report)
         else:
             decks = (deck.get("data") or {}).get("decks") or []
@@ -159,7 +184,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     python = str(Path(sys.executable).with_name("python.exe")) if Path(sys.executable).name.lower() == "pythonw.exe" \
         else sys.executable
     day = dt.date.fromisoformat(a.day) if a.day else dt.date.today()
-    report = run_evening(make_call(python, ROOT, env), day, a.wait_ready)
+    report = run_evening(make_call(python, ROOT, env), day, a.wait_ready, data=Path(a.data))
     log = _log(report)
     try:
         sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[union-attr]

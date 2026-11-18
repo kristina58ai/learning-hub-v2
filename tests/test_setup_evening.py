@@ -114,6 +114,23 @@ class EveningTests(unittest.TestCase):
         self.assertTrue(any("deck: vpn" in e for e in report["errors"]))
         self.assertIn(["lh_nlm", "sync_push"], hub.calls)
 
+    def test_deck_failure_keeps_deck_already_recorded_by_chat(self):
+        data = Path(self.tmp.name) / "data"
+        month = data / "journal" / "desktop-f0kal6i" / "2026-11.jsonl"
+        month.parent.mkdir(parents=True)
+        month.write_text('{"format": 1}\n'
+                         + json.dumps({"ts": "2026-11-18T19:00:00+03:00", "machine": "desktop-f0kal6i", "type": "deck_ready",
+                                       "course": "ml", "data": {"date": "2026-11-18", "topics": ["gd"]}}) + "\n"
+                         + "{оборванная строка\n", encoding="utf-8")
+        hub = FakeHub(decks=[fail("vpn", "включи VPN", retry=True)])
+        report = evening.run_evening(hub, DAY, 0, sleep=lambda s: None, clock=lambda: 0.0, due_dir=Path(self.tmp.name),
+                                     data=data)
+        self.assertEqual(hub.records(), [])
+        self.assertIn({"deck_failed_skipped": "ml"}, report["steps"])
+        self.assertFalse(evening.deck_recorded(data, "ml", "2026-11-19"))
+        self.assertFalse(evening.deck_recorded(data, "logic", "2026-11-18"))
+        self.assertFalse(evening.deck_recorded(None, "ml", "2026-11-18"))
+
     def test_diverged_data_stops_before_ordering(self):
         hub = FakeHub(pull=fail("sync", "Данные разошлись"))
         report = self.run_with(hub)
