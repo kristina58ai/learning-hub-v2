@@ -38,12 +38,31 @@ def utf8_output() -> None:
 
 
 def run(cmd: Sequence[str], cwd: Optional[Path] = None, timeout: Optional[float] = None,
-        env: Optional[Mapping[str, str]] = None) -> subprocess.CompletedProcess:
-    """Запуск команды без окна, вывод — текстом UTF-8 (ошибочные байты заменяются)."""
+        env: Optional[Mapping[str, str]] = None, encoding: str = "utf-8") -> subprocess.CompletedProcess:
+    """Запуск команды без окна, вывод — текстом (по умолчанию UTF-8; системные утилиты Windows — `oem`)."""
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     return subprocess.run([str(c) for c in cmd], cwd=str(cwd) if cwd else None, timeout=timeout,
                           env=dict(env) if env is not None else None, capture_output=True, text=True,
-                          encoding="utf-8", errors="replace", creationflags=flags)
+                          encoding=encoding, errors="replace", creationflags=flags)
+
+
+def _codec_or_utf8(name: str) -> str:
+    import codecs
+    try:
+        codecs.lookup(name)
+        return name
+    except LookupError:
+        return "utf-8"
+
+
+def oem_encoding() -> str:
+    """Кодировка вывода консольных утилит Windows в канал (whoami, schtasks): «oem» (cp866), вне Windows — utf-8."""
+    return _codec_or_utf8("oem")
+
+
+def ansi_encoding() -> str:
+    """wevtutil пишет в канал в кодировке ANSI (cp1251): «mbcs», вне Windows — utf-8."""
+    return _codec_or_utf8("mbcs")
 
 
 def code_root(start: Path = REPO_DIR, runner: Runner = run) -> Path:
