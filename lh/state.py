@@ -142,7 +142,7 @@ class _Builder:
         if not (t.weak and t.weak.active):
             return
         t.weak.status, t.weak.closed = "closed", when
-        t.state = "review" if t.passed_on else ("lessons" if self.was_taught(t) else "program")
+        t.state = "review" if (t.passed_on or t.reviews) else ("lessons" if self.was_taught(t) else "program")
 
     def was_taught(self, t: TopicState) -> bool:
         return any(t.id in ls.topics for ls in self.s.lessons.get(t.course) or [])
