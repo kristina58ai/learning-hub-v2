@@ -67,6 +67,22 @@ class QueueTest(unittest.TestCase):
         n = next_day(build(self.d.root))
         self.assertEqual((n["queue_pos"], n["kind"], n["interrupted"]), (1, "B", False))
 
+    def test_role_cannot_move_queue(self):
+        """R-21: место и тип дня — по очереди, а не по данным, которые записала роль."""
+        self.d.ev("day_started", at("2026-11-02", 9), queue_pos=5, kind="check")
+        s = build(self.d.root)
+        n = next_day(s)
+        self.assertEqual((n["queue_pos"], n["kind"]), (0, "A"))
+        self.assertTrue(any("по очереди" in w for w in s.warnings))
+
+    def test_restart_with_other_kind_warns_and_resumes(self):
+        self.d.ev("day_started", at("2026-11-02", 9), queue_pos=0, kind="A")
+        self.d.ev("day_started", at("2026-11-02", 15), queue_pos=1, kind="B")
+        s = build(self.d.root)
+        n = next_day(s)
+        self.assertEqual((n["queue_pos"], n["kind"], n["interrupted"]), (0, "A", True))
+        self.assertTrue(any("при открытом" in w for w in s.warnings))
+
 
 if __name__ == "__main__":
     unittest.main()

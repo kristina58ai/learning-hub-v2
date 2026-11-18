@@ -62,13 +62,16 @@ def machine_name(data: Path) -> Optional[str]:
 
 
 def init_data(data: Path, machine: Optional[str] = None) -> Dict[str, object]:
-    """Каркас папки данных (D-36): `.gitattributes`, `.gitignore` (.machine), папки курсов и журнала,
-    `.machine` — если имя передано. Существующее не перезаписывается, кроме `.machine` по явному имени."""
+    """Каркас папки данных (D-36): `.gitattributes`, `.gitignore` (.machine), `profile.md` (пустой образец),
+    папки курсов и журнала, `.machine` — если имя передано. Существующее не перезаписывается, кроме `.machine`
+    по явному имени."""
     if machine is not None and not _MACHINE_RE.match(machine):
         raise LhError("input", "Имя машины — латиница, цифры, точка, дефис или подчёркивание (до 40 знаков)")
     data.mkdir(parents=True, exist_ok=True)
     created = []
-    for rel, text in ((".gitattributes", GITATTRIBUTES), (".gitignore", GITIGNORE)):
+    from .formats import PROFILE_TEMPLATE  # formats зависит от config — импорт здесь
+
+    for rel, text in ((".gitattributes", GITATTRIBUTES), (".gitignore", GITIGNORE), ("profile.md", PROFILE_TEMPLATE)):
         p = data / rel
         if not p.exists():
             p.write_text(text, encoding="utf-8", newline="\n")

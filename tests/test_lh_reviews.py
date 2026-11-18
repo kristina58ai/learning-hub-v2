@@ -87,10 +87,44 @@ class CutTopicsTest(unittest.TestCase):
         self.d.ev("entry_test_done", at("2026-11-01"), "ML", level="высокий", added=[], cut=["lr"])
         self.d.lesson("ML", "2026-11-02", ["gd"], errors=["lr"], passed=["gd"])
         t = build(self.d.root).topics[("ML", "lr")]
-        self.assertEqual(t.state, "weak")  # R-15: ошибка возвращает урезанную тему — следующий урок с неё
-        self.d.lesson("ML", "2026-11-04", ["lr"])
+        # R-15: ошибка по урезанной возвращает её в уроки — слабое место, сроков нет до нового прохождения
+        self.assertEqual((t.state, t.back_to_lessons, t.reviews, t.delayed_due), ("weak", True, [], None))
+        self.d.lesson("ML", "2026-11-04", ["lr"], passed=["lr"])
+        t = build(self.d.root).topics[("ML", "lr")]
+        self.assertEqual((t.back_to_lessons, t.reviews[0]), (False, date(2026, 11, 11)))
         self.d.ev("minitest_answer", at("2026-11-06"), "ML", "lr", correct=True)
-        self.assertEqual(build(self.d.root).topics[("ML", "lr")].state, "review")
+        t = build(self.d.root).topics[("ML", "lr")]
+        self.assertEqual((t.state, t.reviews[0]), ("review", date(2026, 11, 13)))  # закрыто — сроки от закрытия
+
+    def test_cut_topic_closed_without_lesson_waits_for_lesson(self):
+        self.d.program("ML", TOPICS)
+        self.d.ev("entry_test_done", at("2026-11-01"), "ML", level="высокий", added=[], cut=["lr"])
+        self.d.lesson("ML", "2026-11-02", ["gd"], errors=["lr"], passed=["gd"])
+        self.d.lesson("ML", "2026-11-04", ["reg"])
+        self.d.ev("minitest_answer", at("2026-11-04", 10, 3), "ML", "lr", correct=True)  # следующий урок, без ошибки
+        t = build(self.d.root).topics[("ML", "lr")]
+        self.assertEqual((t.state, t.back_to_lessons, t.weak.status), ("program", True, "closed"))
+
+    def test_error_on_program_cut_mark_also_returns(self):
+        self.d.program("ML", TOPICS, marks={"reg": "(урезана)"})
+        self.d.ev("program_approved", at("2026-11-01"), "ML", version=1)
+        self.d.ev("practice_error", at("2026-11-02"), "ML", "reg")
+        t = build(self.d.root).topics[("ML", "reg")]
+        self.assertEqual((t.state, t.back_to_lessons), ("weak", True))
+
+    def test_closed_weak_gets_new_schedule(self):
+        self.d.program("ML", TOPICS)
+        self.d.lesson("ML", "2026-11-02", ["gd"], passed=["gd"])
+        self.d.ev("delayed_test", at("2026-12-02"), "ML", "gd", score=60)  # <80 % — слабое место
+        t = build(self.d.root).topics[("ML", "gd")]
+        self.assertEqual((t.state, t.delayed_due), ("weak", None))
+        self.d.lesson("ML", "2026-12-03", ["lr"])
+        self.d.ev("minitest_answer", at("2026-12-04"), "ML", "gd", correct=True)
+        t = build(self.d.root).topics[("ML", "gd")]
+        self.assertEqual((t.state, t.reviews, t.delayed_due),
+                         ("review", [date(2026, 12, 11), date(2027, 1, 3)], date(2027, 1, 3)))
+        self.d.ev("delayed_test", at("2027-01-03"), "ML", "gd", score=85)
+        self.assertEqual(build(self.d.root).topics[("ML", "gd")].state, "consolidated")  # может закрепиться
 
 
 if __name__ == "__main__":

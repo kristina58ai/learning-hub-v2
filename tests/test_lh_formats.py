@@ -5,8 +5,9 @@ from pathlib import Path
 
 from lh import journal
 from lh.config import LhError, init_data
-from lh.formats import (load_course, load_courses, load_program, parse_front_matter, parse_program,
-                        render_front_matter, set_field)
+from lh.formats import (load_course, load_courses, load_profile, load_program, load_sources, parse_front_matter,
+                        parse_program, render_front_matter, set_field)
+from lh.state import build
 from lh_fixtures import DataDir, at
 
 
@@ -58,6 +59,46 @@ class CourseProgramTest(unittest.TestCase):
         self.assertEqual(load_course(f.parent).notebook_id, "e007ec11")
         with self.assertRaises(LhError):
             set_field(f, "плохое имя", "1")
+
+    def test_set_field_keeps_comments_blank_lines_and_replaces_list(self):
+        f = self.d.root / "c.md"
+        f.write_text("---\n# комментарий\nid: ML\n\ncriteria:\n  - а\n  - б\nblock: 1\n---\nтело\n", encoding="utf-8")
+        set_field(f, "criteria", "одной строкой")
+        set_field(f, "notebook_id", "nb1")
+        self.assertEqual(f.read_text(encoding="utf-8"),
+                         "---\n# комментарий\nid: ML\n\ncriteria: одной строкой\nblock: 1\nnotebook_id: nb1\n---\nтело\n")
+
+    def test_program_warnings_for_bad_lines_and_tie(self):
+        p = parse_program("---\nversion: 1\nstatus: утверждена\n---\n- [a] A\n- b без id\n  - пояснение\n")
+        self.assertEqual([t.id for t in p.topics], ["a"])
+        self.assertEqual(len(p.warnings), 1)
+        self.d.course("ML")
+        self.d.program("ML", [("a", "A")], version=2)
+        (self.d.root / "courses" / "ML" / "program_v2_copy.md").write_text(
+            "---\nversion: 2\nstatus: утверждена\n---\n- [b] B\n", encoding="utf-8")
+        self.assertTrue(any("две утверждённые" in w for w in build(self.d.root).warnings))
+
+    def test_running_course_without_program_warns(self):
+        self.d.course("ML")
+        self.d.program("ML", [("a", "A")], status="черновик")
+        self.assertTrue(any("нет утверждённой программы" in w for w in build(self.d.root).warnings))
+
+    def test_sources_and_profile(self):
+        d = self.d.course("ML")
+        (d / "sources.md").write_text("Одобренные источники.\n\n## Курс Ына\ntype: видеокурс\napproved_by: оператор\n"
+                                      "date: 2026-11-18\nsource_id: s1\nurl: https://example.org/a\n\n## Книга\n"
+                                      "type: книга\n", encoding="utf-8")
+        src = load_sources(d)
+        self.assertEqual([(s.title, s.type, s.source_id) for s in src], [("Курс Ына", "видеокурс", "s1"),
+                                                                         ("Книга", "книга", "")])
+        self.assertEqual(src[0].url, "https://example.org/a")
+        self.assertEqual(load_sources(self.d.root / "courses" / "нет"), [])
+        (self.d.root / "profile.md").write_text("---\ninterests:\n  - ML\n  - шахматы\n---\n## Цены\nphrase: модель цен\n"
+                                                "practice: да\n\n## Личное\nphrase: дневник\npractice: нет\n",
+                                                encoding="utf-8")
+        prof = load_profile(self.d.root)
+        self.assertEqual(prof.interests, ["ML", "шахматы"])
+        self.assertEqual([(p.title, p.practice) for p in prof.projects], [("Цены", True), ("Личное", False)])
 
     def test_program_topics_marks_and_active_version(self):
         self.d.course("ML")
@@ -151,6 +192,8 @@ class InitTest(unittest.TestCase):
             self.assertEqual((root / ".gitignore").read_text(encoding="utf-8"), ".machine\n")
             self.assertTrue((root / "courses").is_dir() and (root / "journal").is_dir())
             self.assertEqual(r["machine"], "laptop")
+            prof = load_profile(root)  # пустой образец профиля разбирается
+            self.assertEqual((prof.interests, prof.projects), ([], []))
             r2 = init_data(root)
             self.assertEqual(r2["created"], [])
             with self.assertRaises(LhError):

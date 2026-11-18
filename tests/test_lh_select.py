@@ -50,6 +50,20 @@ class DueTest(unittest.TestCase):
         self.d.ev("deck_failed", at("2026-11-09", 21), "ML", date="2026-11-09", topics=["Тема 1"])
         self.assertEqual(self.due_ml(date(2026, 11, 10))["topics"], ["Тема 1"])
 
+    def test_ordered_then_failed_does_not_cover(self):
+        """R-14: «не собралась» — тема не потеряна, остаётся к следующей колоде."""
+        self.d.ev("deck_ordered", at("2026-11-09", 19), "ML", date="2026-11-09", topics=["Тема 1"])
+        self.d.ev("deck_failed", at("2026-11-09", 21), "ML", date="2026-11-09", topics=["Тема 1"])
+        self.assertEqual(self.due_ml(date(2026, 11, 10))["topics"], ["Тема 1"])
+        self.d.ev("deck_ready", at("2026-11-10", 21), "ML", date="2026-11-10", topics=["Тема 1"])
+        self.assertEqual(self.due_ml(date(2026, 11, 11))["topics"], [])
+
+    def test_same_date_deck_keeps_list_for_evening_recheck(self):
+        """Задание 21:00 спрашивает ту же дату — список тот же; дубля нет: слой проверяет колоду по имени (D-23)."""
+        self.d.ev("deck_ordered", at("2026-11-09", 19), "ML", date="2026-11-09", topics=["Тема 1"])
+        self.assertEqual(self.due_ml(date(2026, 11, 9))["topics"], ["Тема 1"])
+        self.assertEqual(self.due_ml(date(2026, 11, 10))["topics"], [])
+
     def test_consolidated_and_paused_excluded(self):
         self.d.ev("delayed_test", at("2026-12-02"), "ML", "t1", score=90)
         self.assertEqual(self.due_ml(date(2026, 12, 3))["topics"], [])
@@ -91,6 +105,29 @@ class MinitestTest(unittest.TestCase):
         self.assertEqual(m["limit"], 10)
         self.assertEqual(len(m["topics"]), 10)
         self.assertEqual(m["more"], 1)
+
+    def test_extended_only_for_first_lesson_after_break(self):
+        """R-4: после перерыва расширенный мини-тест — у первого урока; второй урок дня — обычный."""
+        self.d.course("Логика", role="support")
+        self.d.program("Логика", [("l1", "Высказывания")])
+        self.d.lesson("ML", "2026-11-02", ["t1"], passed=["t1"])
+        self.d.lesson("Логика", "2026-11-02", ["l1"], passed=["l1"], hour=12)
+        self.d.day("2026-11-02", "A", 0)
+        s = build(self.d.root)
+        self.assertTrue(minitest(s, "ML", date(2026, 11, 9))["extended"])
+        self.d.lesson("ML", "2026-11-09", ["t2"])
+        s = build(self.d.root)
+        self.assertFalse(minitest(s, "Логика", date(2026, 11, 9))["extended"])
+
+    def test_first_lesson_regardless_of_order(self):
+        """Роль записала «урок начат» до запроса мини-теста — первый урок всё равно первый."""
+        self.d.ev("lesson_started", at("2026-11-02"), "ML", topics=["t1"])
+        m = minitest(build(self.d.root), "ML", date(2026, 11, 2))
+        self.assertTrue(m["first_lesson"])
+        self.d.lesson("ML", "2026-11-02", ["t1"], passed=["t1"], hour=11)  # прошлый закрыт новым
+        self.d.ev("lesson_started", at("2026-11-04"), "ML", topics=["t2"])
+        m = minitest(build(self.d.root), "ML", date(2026, 11, 9), extended=False)
+        self.assertFalse(m["first_lesson"])
 
     def test_tested_after_due_excluded(self):
         self.d.lesson("ML", "2026-11-02", ["t1"], passed=["t1"])

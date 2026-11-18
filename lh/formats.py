@@ -15,7 +15,18 @@
 
 Программа `program_vN.md`: заголовок (version, base, status: черновик|утверждена), в теле — `## Блок …`,
 `### Неделя …`, темы строками `- [id] Название`, с пометками `(вводная)` и `(урезана)` в конце;
-контрольная точка — строка `- Контрольная точка: …`. Действует последняя утверждённая версия.
+контрольная точка — строка `- Контрольная точка: …`. Действует утверждённая с наибольшим version (имя файла
+не важно); строка «- …» не по образцу темы и одинаковые version — предупреждения.
+
+Источники курса `sources.md` и профиль `profile.md` (AS §6.1) — записи заголовками `## Название`, под ними
+строки «ключ: значение»:
+
+    ## Курс Эндрю Ына                      ## Предсказание цен (в profile.md, после заголовка с interests)
+    type: видеокурс                        phrase: модель цен на квартиры по открытым данным
+    approved_by: оператор                  practice: да
+    date: 2026-11-18
+    source_id: 5f1c…
+    url: https://…
 """
 from __future__ import annotations
 
@@ -79,17 +90,32 @@ def render_front_matter(meta: Dict[str, Value], body: str = "") -> str:
 
 
 def set_field(path: Path, key: str, value: str) -> Dict[str, Value]:
-    """Поменять одно поле заголовка, остальное (порядок, тело) — как было; запись атомарная."""
+    """Поменять одно поле заголовка, остальное (порядок, комментарии, пустые строки, тело) — как было;
+    запись атомарная."""
     if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", key):
         raise LhError("input", f"Имя поля — латиница, цифры, подчёркивание: {key!r}")
-    if "\n" in value:
+    if "\n" in value or "\r" in value:
         raise LhError("input", "Значение поля — одной строкой")
-    meta, body = parse_front_matter(path.read_text(encoding="utf-8"))
-    meta[key] = value
+    text = path.read_text(encoding="utf-8").replace("\r\n", "\n")
+    parse_front_matter(text)  # заголовок разбирается — иначе отказ до записи
+    lines = text.split("\n")
+    if not lines or lines[0].strip() != "---":
+        lines = ["---", f"{key}: {value}", "---"] + lines
+    else:
+        end = next(i for i in range(1, len(lines)) if lines[i].strip() == "---")
+        at = next((i for i in range(1, end) if not lines[i][:1].isspace() and lines[i].partition(":")[0].strip() == key
+                   and ":" in lines[i]), None)
+        if at is None:
+            lines.insert(end, f"{key}: {value}")
+        else:
+            stop = at + 1
+            while stop < end and lines[stop].strip().startswith("- ") and lines[stop][:1].isspace():
+                stop += 1  # бывший список под этим ключом
+            lines[at:stop] = [f"{key}: {value}"]
     tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(render_front_matter(meta, body), encoding="utf-8", newline="\n")
+    tmp.write_text("\n".join(lines), encoding="utf-8", newline="\n")
     tmp.replace(path)
-    return meta
+    return parse_front_matter("\n".join(lines))[0]
 
 
 # --- курс --------------------------------------------------------------------------------------------------
@@ -168,6 +194,7 @@ class Program:
     topics: List[Topic]
     checkpoints: List[str]
     path: Optional[Path] = None
+    warnings: List[str] = field(default_factory=list)
 
     def topic(self, tid: str) -> Optional[Topic]:
         return next((t for t in self.topics if t.id == tid), None)
@@ -185,8 +212,10 @@ def parse_program(text: str, path: Optional[Path] = None) -> Program:
         raise LhError("data", f"Программа {path}: version — число")
     topics: List[Topic] = []
     checkpoints: List[str] = []
+    warnings: List[str] = []
     block = week = ""
     seen = set()
+    name = path.name if path else "программа"
     for raw in body.split("\n"):
         line = raw.strip()
         if line.startswith("## "):
@@ -198,6 +227,8 @@ def parse_program(text: str, path: Optional[Path] = None) -> Program:
         else:
             m = _TOPIC_RE.match(line)
             if not m:
+                if line.startswith("- ") and not raw[:1].isspace():
+                    warnings.append(f"{name}: строка «{line[:60]}» — не тема (нужно «- [id] Название») — пропущена")
                 continue
             tid, title = m.group(1).strip(), m.group(2)
             flags = {"intro": False, "cut": False}
@@ -212,14 +243,90 @@ def parse_program(text: str, path: Optional[Path] = None) -> Program:
             seen.add(tid)
             topics.append(Topic(tid, title, block, week, flags["intro"], flags["cut"], len(topics)))
     return Program(version, _scalar(meta, "status", "черновик").lower(), _scalar(meta, "base"), topics,
-                   checkpoints, path)
+                   checkpoints, path, warnings)
 
 
 def load_program(course_dir: Path) -> Optional[Program]:
-    """Действующая программа — последняя версия со статусом «утверждена» (AS §6.1)."""
+    """Действующая программа — утверждённая с наибольшим version (AS §6.1)."""
     best: Optional[Program] = None
-    for f in course_dir.glob("program_v*.md"):
+    tie = ""
+    for f in sorted(course_dir.glob("program_v*.md")):
         p = parse_program(f.read_text(encoding="utf-8"), f)
-        if p.status == APPROVED and (best is None or p.version > best.version):
-            best = p
+        if p.status != APPROVED:
+            continue
+        if best is not None and p.version == best.version:
+            tie = f"{course_dir.name}: две утверждённые программы с version {p.version} ({best.path.name if best.path else ''}, " \
+                  f"{f.name}) — действует первая"
+        elif best is None or p.version > best.version:
+            best, tie = p, ""
+    if best is not None and tie:
+        best.warnings.append(tie)
     return best
+
+
+# --- источники и профиль -------------------------------------------------------------------------------------
+
+def parse_entries(body: str) -> List[Tuple[str, Dict[str, str]]]:
+    """Записи `## Название` и под ними строки «ключ: значение» (остальной текст — пропускается)."""
+    out: List[Tuple[str, Dict[str, str]]] = []
+    for raw in body.replace("\r\n", "\n").split("\n"):
+        line = raw.strip()
+        if line.startswith("## "):
+            out.append((line[3:].strip(), {}))
+        elif out and ":" in line and not line.startswith(("-", "#", ">")):
+            key, _, value = line.partition(":")
+            if re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", key.strip()):
+                out[-1][1][key.strip()] = value.strip()
+    return out
+
+
+@dataclass
+class Source:
+    title: str
+    type: str = ""
+    approved_by: str = ""
+    date: str = ""
+    source_id: str = ""
+    url: str = ""
+
+
+def load_sources(course_dir: Path) -> List[Source]:
+    """Одобренные источники курса (`sources.md`, AS §6.1); файла нет — пусто."""
+    f = course_dir / "sources.md"
+    if not f.is_file():
+        return []
+    _, body = parse_front_matter(f.read_text(encoding="utf-8"))
+    return [Source(title, kv.get("type", ""), kv.get("approved_by", ""), kv.get("date", ""), kv.get("source_id", ""),
+                   kv.get("url", "")) for title, kv in parse_entries(body)]
+
+
+YES = ("да", "yes", "true", "1")
+
+
+@dataclass
+class Project:
+    title: str
+    phrase: str = ""
+    practice: bool = False   # разрешён для практики (белый список)
+
+
+@dataclass
+class Profile:
+    interests: List[str] = field(default_factory=list)
+    projects: List[Project] = field(default_factory=list)
+
+
+PROFILE_TEMPLATE = ("---\ninterests:\n---\n"
+                    "Проекты — заголовками «## Название», под каждым строки «phrase: одна фраза» и «practice: да|нет».\n")
+
+
+def load_profile(data: Path) -> Optional[Profile]:
+    """Профиль оператора (`profile.md`, AS §6.1): interests — списком в заголовке, проекты — записями."""
+    f = data / "profile.md"
+    if not f.is_file():
+        return None
+    meta, body = parse_front_matter(f.read_text(encoding="utf-8"))
+    interests = meta.get("interests", [])
+    return Profile(interests if isinstance(interests, list) else [interests],
+                   [Project(t, kv.get("phrase", ""), kv.get("practice", "").lower() in YES)
+                    for t, kv in parse_entries(body)])

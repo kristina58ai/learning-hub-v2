@@ -21,7 +21,7 @@ from typing import Any, Dict, List, Optional
 
 from . import journal, schedule
 from .config import LhError, data_dir, init_data
-from .formats import set_field
+from .formats import Profile, load_profile, load_sources, set_field
 from .state import HubState, build
 
 
@@ -42,28 +42,37 @@ def _course(state: HubState, cid: str):
     return c
 
 
-def today(state: HubState, day: date) -> Dict[str, Any]:
+def today(state: HubState, day: date, profile: Optional[Profile] = None) -> Dict[str, Any]:
     nd = schedule.next_day(state)
-    extended = schedule.is_break(state, day)
+    # расширенный мини-тест — у первого урока после перерыва (R-4): первый курс дня, у которого мини-тест есть
+    extended = schedule.first_lesson_after_break(state, day)
+    extended_course = next((cid for cid in nd["courses"]
+                            if not schedule.minitest(state, cid, day, False)["first_lesson"]), None) if extended else None
     last = schedule.last_study_day(state)
     courses = []
     for cid in nd["courses"]:
         c = state.courses[cid]
         topics = state.course_topics(cid)
-        courses.append({
+        item: Dict[str, Any] = {
             "id": cid, "title": c.title, "role": c.role, "notebook_id": c.notebook_id or None,
-            "minitest": schedule.minitest(state, cid, day, extended),
+            "minitest": schedule.minitest(state, cid, day, cid == extended_course),
             "weak": [{"id": w.topic, "title": state.topics[(cid, w.topic)].title, "status": w.status,
                       "since": w.opened.date().isoformat()} for w in state.active_weak(cid)],
-            "next_topics": [{"id": t.id, "title": t.title, "intro": t.intro} for t in topics
-                            if t.in_program and t.state in ("program", "lessons")][:2],
+            "next_topics": [{"id": t.id, "title": t.title, "intro": t.intro, "returned": t.back_to_lessons}
+                            for t in topics if t.in_program and (t.state in ("program", "lessons") or t.back_to_lessons)][:2],
             "delayed_tests": schedule.delayed_tests(state, cid, day),
             "stuck": schedule.stuck(state, cid),
-        })
-    return {"date": day.isoformat(), "queue_pos": nd["queue_pos"], "kind": nd["kind"], "kind_ru": nd["kind_ru"],
-            "interrupted": nd["interrupted"], "continue": nd.get("continue", []), "extended_minitest": extended,
-            "last_study_day": last.isoformat() if last else None, "courses": courses,
-            "warnings": nd["warnings"] + state.warnings}
+        }
+        if nd["kind"] == "check":
+            item["selfcheck_pool"] = schedule.selfcheck_pool(state, cid)
+        courses.append(item)
+    out = {"date": day.isoformat(), "queue_pos": nd["queue_pos"], "kind": nd["kind"], "kind_ru": nd["kind_ru"],
+           "interrupted": nd["interrupted"], "continue": nd.get("continue", []), "extended_minitest": extended,
+           "last_study_day": last.isoformat() if last else None, "courses": courses,
+           "practice_projects": [{"title": p.title, "phrase": p.phrase} for p in (profile.projects if profile else [])
+                                 if p.practice],
+           "warnings": nd["warnings"] + state.warnings}
+    return out
 
 
 def status(state: HubState, cid: str, day: date) -> Dict[str, Any]:
@@ -79,6 +88,7 @@ def status(state: HubState, cid: str, day: date) -> Dict[str, Any]:
         "course": {"id": c.id, "title": c.title, "role": c.role, "day": c.day, "status": c.status, "goal": c.goal,
                    "criteria": c.criteria, "notebook_id": c.notebook_id or None, "block": c.block},
         "program": {"version": prog.version, "base": prog.base, "checkpoints": prog.checkpoints} if prog else None,
+        "sources": [vars(x) for x in load_sources(c.path.parent)] if c.path else [],
         "entry_level": state.entry_levels.get(cid),
         "progress": {"done": len(done), "total": len(in_prog)},
         "topics_by_state": by_state,
@@ -138,7 +148,10 @@ def run(a: argparse.Namespace) -> Any:
             raise LhError("input", f"--data — не JSON: {e}")
         if not isinstance(payload, dict):
             raise LhError("input", "--data — JSON-объект {…}")
-        ts = journal.parse_ts(a.ts) if a.ts else None
+        try:
+            ts = journal.parse_ts(a.ts) if a.ts else None
+        except ValueError:
+            raise LhError("input", f"--ts — время ISO, например 2026-11-18T10:00:00+03:00; получено «{a.ts}»")
         return journal.append(root, a.type, a.course, a.topic, payload, ts).to_dict()
     if c == "set":
         state = build(root)
@@ -147,7 +160,7 @@ def run(a: argparse.Namespace) -> Any:
         return {"course": a.course, "field": a.field, "value": a.value, "fields": list(meta)}
     state = build(root)
     if c == "today":
-        return today(state, _day(a.date))
+        return today(state, _day(a.date), load_profile(root))
     if c == "minitest":
         _course(state, a.course)
         extended = False if a.normal else (True if a.extended else None)
@@ -169,7 +182,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         response: Dict[str, Any] = {"ok": True, "data": run(a)}
     except LhError as e:
         response = e.to_response()
-    except (OSError, ValueError) as e:
+    except Exception as e:  # noqa: BLE001 — ответ всегда JSON (AS §7.2), без трассировки
         response = LhError("data", f"{type(e).__name__}: {e}").to_response()
     print(json.dumps(response, ensure_ascii=False, indent=1, default=str))
     return 0 if response["ok"] else 1

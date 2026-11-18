@@ -99,6 +99,50 @@ class CliTest(unittest.TestCase):
         code, r = call("today", "--date", "18.11.2026")
         self.assertEqual(r["error"]["kind"], "input")
 
+    def test_bad_ts_is_input_error(self):
+        code, r = call("record", "day_completed", "--ts", "вчера")
+        self.assertEqual((code, r["error"]["kind"]), (1, "input"))
+
+    def test_garbage_journal_lines_still_json(self):
+        folder = self.d.root / "journal" / "laptop"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "2026-11.jsonl").write_text(
+            'null\n{"ts": 123, "type": "day_started"}\n{"ts": "2026-11-02T10:00:00+03:00", "type": "delayed_test", '
+            '"course": "ML", "topic": "gd", "data": {"score": null}}\n[1, 2]\n', encoding="utf-8")
+        code, r = call("today", "--date", "2026-11-03")
+        self.assertEqual(code, 0, r)
+        self.assertGreaterEqual(len(r["data"]["warnings"]), 3)
+
+    def test_selfcheck_day_pool_and_practice_projects(self):
+        self.d.lesson("ML", "2026-11-02", ["gd"], passed=["gd"])
+        self.d.ev("delayed_test", at("2026-12-02"), "ML", "gd", score=90)  # закреплена
+        self.d.lesson("ML", "2026-12-03", ["lr"], passed=["lr"])
+        for i, kind in enumerate(("A", "B", "A", "B", "A", "B")):
+            self.d.day("2026-12-%02d" % (4 + i), kind, i)
+        (self.d.root / "profile.md").write_text("---\ninterests:\n---\n## Цены\nphrase: модель цен\npractice: да\n",
+                                                encoding="utf-8")
+        code, r = call("today", "--date", "2026-12-11")
+        d = r["data"]
+        self.assertEqual(d["kind"], "check")
+        ml = next(c for c in d["courses"] if c["id"] == "ML")
+        # давно не проверенные — первыми: gd — отложенный тест 12-02, lr — пройдена 12-03
+        self.assertEqual(ml["selfcheck_pool"], [
+            {"id": "gd", "title": "Градиентный спуск", "state": "consolidated", "last_checked": "2026-12-02"},
+            {"id": "lr", "title": "Линейная регрессия", "state": "review", "last_checked": "2026-12-03"}])
+        self.assertEqual(d["practice_projects"], [{"title": "Цены", "phrase": "модель цен"}])
+
+    def test_returned_cut_topic_in_next_topics(self):
+        self.d.ev("entry_test_done", at("2026-11-01"), "ML", level="высокий", added=[], cut=["gd"])
+        self.d.lesson("ML", "2026-11-02", ["lr"], errors=["gd"])
+        code, r = call("today", "--date", "2026-11-03")
+        ml = r["data"]["courses"][0]
+        self.assertEqual([(t["id"], t["returned"]) for t in ml["next_topics"]], [("gd", True), ("lr", False)])
+
+    def test_status_lists_sources(self):
+        (self.d.root / "courses" / "ML" / "sources.md").write_text("## Курс Ына\ntype: видеокурс\n", encoding="utf-8")
+        code, r = call("status", "ML")
+        self.assertEqual(r["data"]["sources"][0]["title"], "Курс Ына")
+
     def test_usage_error_exit_2(self):
         with self.assertRaises(SystemExit) as cm, contextlib.redirect_stderr(io.StringIO()):
             cli.main(["минитест"])

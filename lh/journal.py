@@ -95,16 +95,25 @@ def read_all(data_root: Path) -> Tuple[List[Event], List[str]]:
             except ValueError:
                 warnings.append(f"{where}: строка не разобрана — пропущена")
                 continue
+            if not isinstance(obj, dict):
+                warnings.append(f"{where}: строка — не объект события — пропущена")
+                continue
             if i == 0 and "format" in obj and "type" not in obj:
                 if obj["format"] != JOURNAL_FORMAT:
                     raise LhError("data", f"{where}: формат журнала {obj['format']}, а программа знает "
                                           f"{JOURNAL_FORMAT} — нужен перевод (AS §6.4)")
                 continue
+            if i == 0:
+                warnings.append(f"{where}: нет строки версии формата — читается как формат {JOURNAL_FORMAT}")
             try:
-                ev = Event(parse_ts(obj["ts"]), obj.get("machine") or machine, obj["type"], obj.get("course"),
-                           obj.get("topic"), obj.get("data") or {}, i)
-            except (KeyError, TypeError, ValueError):
-                warnings.append(f"{where}: событие без ts или type — пропущено")
+                data = obj.get("data") or {}
+                course, topic, etype = obj.get("course"), obj.get("topic"), obj["type"]
+                if not (isinstance(data, dict) and isinstance(etype, str)
+                        and all(x is None or isinstance(x, str) for x in (course, topic))):
+                    raise TypeError("поля не того типа")
+                ev = Event(parse_ts(obj["ts"]), str(obj.get("machine") or machine), etype, course, topic, data, i)
+            except (KeyError, TypeError, ValueError, AttributeError):
+                warnings.append(f"{where}: событие без ts или type или с полями не того типа — пропущено")
                 continue
             events.append(ev)
     events.sort(key=lambda e: (e.ts, e.machine, e.seq))

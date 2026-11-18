@@ -3,8 +3,10 @@
 - очередь: место — число завершённых дней; цикл А,Б,А,Б,А,Б,самопроверка; пропуск дня очередь не двигает;
 - курсы дня — по полю day (D-33) и статусу «идёт»; самопроверка — все идущие курсы;
 - прерванный день — продолжение с урока и шага;
-- перерыв ≥3 дней → расширенный мини-тест; мини-тест 5/10 тем (D-34);
-- темы для колоды: срок наступил и в колоду после него не попадали (D-37).
+- перерыв ≥3 дней → первый урок после него — с расширенным мини-тестом (R-4); мини-тест 5/10 тем (D-34);
+- темы для колоды: срок наступил и в колоду после него не попадали (D-37); колода той же даты тему не прячет —
+  повторный вызов за дату (задание 21:00) получает тот же список, дубля нет — слой проверяет колоду по имени (D-23);
+- день самопроверки: кроме мини-теста — пул тем по всем курсам (на повторении, урезанные, закреплённые).
 """
 from __future__ import annotations
 
@@ -13,7 +15,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from .config import BREAK_DAYS, MINITEST_EXTENDED_SIZE, MINITEST_SIZE, QUEUE_CYCLE
 from .formats import Course
-from .state import HubState, TopicState
+from .state import HubState, Lesson, TopicState
 
 KIND_RU = {"A": "день А", "B": "день Б", "check": "самопроверка"}
 
@@ -89,6 +91,16 @@ def is_break(state: HubState, today: date) -> bool:
     return last is not None and (today - last).days >= BREAK_DAYS
 
 
+def first_lesson_after_break(state: HubState, today: date, current: Optional[Lesson] = None) -> bool:
+    """Перерыв был и после последнего завершённого дня ещё ни один урок не начат (R-4: «первый урок»).
+    `current` — урок, начатый до вызова мини-теста, — не считается."""
+    if not is_break(state, today):
+        return False
+    since = state.completed_days()[-1].completed
+    return not any(ls.started > since for lessons in state.lessons.values() for ls in lessons  # type: ignore[operator]
+                   if ls is not current)
+
+
 # --- «застрял» (T5) ------------------------------------------------------------------------------------------
 
 def stuck(state: HubState, course: str) -> List[str]:
@@ -103,10 +115,11 @@ def stuck(state: HubState, course: str) -> List[str]:
 # --- сроки (T4) ----------------------------------------------------------------------------------------------
 
 def due_reviews(t: TopicState, day: date) -> List[date]:
-    """Наступившие сроки повторения темы, ещё не покрытые колодой после наступления (D-37)."""
+    """Наступившие сроки повторения темы, ещё не покрытые колодой после наступления (D-37).
+    Колода покрывает срок, если её дата ≥ срока и раньше спрошенной даты; сорвавшиеся сняты в проекции."""
     if t.state == "consolidated":
         return []
-    return [r for r in t.reviews if r <= day and not any(dd >= r for dd in t.deck_dates)]
+    return [r for r in t.reviews if r <= day and not any(r <= dd < day for dd in t.deck_dates)]
 
 
 def delayed_tests(state: HubState, course: str, day: date) -> List[str]:
@@ -126,12 +139,14 @@ def due(state: HubState, day: date) -> List[Dict[str, Any]]:
 
 
 def minitest(state: HubState, course: str, day: date, extended: Optional[bool] = None) -> Dict[str, Any]:
-    """Темы мини-теста (R-3, D-34): сначала слабые места, потом темы со сроком; 5 или 10 (после перерыва)."""
-    lessons = state.lessons.get(course) or []
+    """Темы мини-теста (R-3, D-34): сначала слабые места, потом темы со сроком; 5 или 10 (первый урок после
+    перерыва). Урок курса, начатый до вызова, не считается — порядок «урок начат» / мини-тест не важен."""
+    current = state.open_lesson(course)
+    prior = [ls for ls in state.lessons.get(course) or [] if ls is not current]
     if extended is None:
-        extended = is_break(state, day)
+        extended = first_lesson_after_break(state, day, current)
     limit = MINITEST_EXTENDED_SIZE if extended else MINITEST_SIZE
-    if not lessons:
+    if not prior:
         return {"course": course, "extended": extended, "limit": limit, "topics": [], "first_lesson": True,
                 "note": "Первый урок курса — мини-теста нет (R-3)"}
     picked: List[Dict[str, Any]] = []
@@ -156,3 +171,18 @@ def minitest(state: HubState, course: str, day: date, extended: Optional[bool] =
         picked.append({"id": t.id, "title": t.title, "why": "due", "since": since.isoformat()})
     return {"course": course, "extended": extended, "limit": limit, "topics": picked[:limit], "first_lesson": False,
             "more": max(0, len(picked) - limit)}
+
+
+def selfcheck_pool(state: HubState, course: str) -> List[Dict[str, Any]]:
+    """День самопроверки: темы курса, уже ушедшие из уроков — на повторении, урезанные, закреплённые
+    (решение плана (3): закреплённая остаётся в самопроверке); давно не проверенные — первыми.
+    Слабые места сюда не входят — они в мини-тесте."""
+    out = []
+    for t in state.course_topics(course):
+        if t.weak and t.weak.active or t.state not in ("review", "cut", "consolidated"):
+            continue
+        checked = max(t.tested_on + [x for x in (t.passed_on, t.delayed_on) if x], default=None)
+        out.append((checked or date.min, t.order, {"id": t.id, "title": t.title, "state": t.state,
+                                                   "last_checked": checked.isoformat() if checked else None}))
+    out.sort(key=lambda x: (x[0], x[1]))
+    return [x[2] for x in out]

@@ -59,7 +59,33 @@ class WeakSpotTest(unittest.TestCase):
         self.d.ev("weak_opened", at("2026-11-03"), "ML", "reg")
         self.assertEqual(self.weak()[0].topic, "reg")
         self.d.ev("weak_closed", at("2026-11-04"), "ML", "reg")
+        s = build(self.d.root)
+        self.assertEqual(len(s.active_weak("ML")), 1)  # закрывает только мини-тест (R-6, R-21)
+        self.assertTrue(any("weak_closed" in w for w in s.warnings))
+
+    def test_new_error_in_work_reopens(self):
+        self.d.lesson("ML", "2026-11-04", ["lr"], errors=["gd"])            # урок 2: открыто
+        self.d.ev("lesson_started", at("2026-11-06"), "ML", topics=["reg"])  # урок 3: в работе
+        self.assertEqual(self.weak()[0].status, "in_work")
+        self.d.ev("minitest_answer", at("2026-11-06", 10, 1), "ML", "gd", correct=False)
+        self.assertEqual(self.weak()[0].status, "open")  # снова ошибка (FS §2)
+        self.d.ev("minitest_answer", at("2026-11-06", 10, 2), "ML", "gd", correct=True)
+        self.assertEqual(len(self.weak()), 1)  # тот же урок — не «следующий» мини-тест
+        self.d.ev("lesson_closed", at("2026-11-06", 11), "ML")
+        self.d.ev("lesson_started", at("2026-11-09"), "ML", topics=["reg"])
+        self.d.ev("minitest_answer", at("2026-11-09", 10, 1), "ML", "gd", correct=True)
         self.assertEqual(self.weak(), [])
+
+    def test_selfcheck_correct_does_not_close(self):
+        self.d.lesson("ML", "2026-11-04", ["lr"], errors=["gd"])
+        self.d.ev("minitest_answer", at("2026-11-08"), "ML", "gd", correct=True, context="selfcheck")
+        self.assertEqual(len(self.weak()), 1)
+
+    def test_practice_error_not_closed_later_in_same_lesson_next_day(self):
+        self.d.ev("lesson_started", at("2026-11-04", 22), "ML", topics=["lr"])
+        self.d.ev("practice_error", at("2026-11-04", 23), "ML", "gd")
+        self.d.ev("minitest_answer", at("2026-11-05", 0, 30), "ML", "gd", correct=True)  # урок тот же
+        self.assertEqual(len(self.weak()), 1)
 
 
 class StuckTest(unittest.TestCase):
