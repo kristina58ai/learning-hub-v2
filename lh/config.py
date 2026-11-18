@@ -26,7 +26,7 @@ GITIGNORE = ".machine\n"
 
 
 class LhError(Exception):
-    """Ошибка расписания: kind — data (данные и файлы) или input (неверный вызов, событие)."""
+    """Ошибка расписания: kind — data (данные и файлы) или input (неверный вызов, событие), D-44."""
 
     def __init__(self, kind: str, message_ru: str):
         super().__init__(message_ru)
