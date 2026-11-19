@@ -157,10 +157,8 @@ def run_evening(call: Call, day: dt.date, wait_ready_s: float = 300.0, sleep: Ca
         report["errors"].append(f"lh today: {(nxt.get('error') or {}).get('message_ru')}")
     else:
         for c in (nxt.get("data") or {}).get("courses") or []:
-            if not c.get("notebook_id"):  # блокнот не заведён (D-51) — материалы не из чего строить, не зовём
-                report["materials"] += [{"course": c["id"], "topic": t["title"], "status": NO_NOTEBOOK}
-                                        for t in c.get("next_topics") or []]
-                continue
+            # готов ли блокнот (заведён, есть источники) — решает слой: у неготового materials отвечает no_notebook
+            # без заказа (D-51); notebook_id из файла курса тут не смотрим — один признак, без расхождений
             for t in c.get("next_topics") or []:
                 r = call(["lh_nlm", "materials", c["id"], t["title"]])
                 item = {"course": c["id"], "topic": t["title"],

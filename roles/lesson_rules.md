@@ -86,7 +86,7 @@ cd $HOME/mnt/Learning-hub && TZ='<+05>-5' LH_DATA=$HOME/mnt/Learning-hub-data py
 ### id в lh, названия в lh-nlm
 
 - В lh: `--course` — id курса (одно слово: Экономика, ML, CS, Логика); `--topic` и `data.topics` — id темы. Название вместо id — только где id нет под рукой: `conspect_sent` по заметкам `outbox_flush` и `deck_*` по ответу `deck` (`decks[].topics`); lh находит тему и по точному названию.
-- В lh-nlm: `course` — тот же id курса (другое написание у `notebook_ensure` и `source_add` заведёт новый блокнот «LH · …», у остальных — даст `no_notebook`); `topic` в `materials` и `conspect_save` — точное название темы (`next_topics[].title`): другое написание закажет материалы заново и потратит лимит.
+- В lh-nlm: `course` — тот же id курса (другое написание у `notebook_ensure` и `source_add` заведёт новый блокнот «LH · …»; `materials` и `deck` ответят `no_notebook`, `conspect_save` положит конспект в очередь, `export` — ошибкой «Блокнот курса … не найден»); `topic` в `materials` и `conspect_save` — точное название темы (`next_topics[].title`): другое написание закажет материалы заново и потратит лимит.
 - id, названия и флаг расширенного мини-теста бери только из ответов lh, не набирай по памяти. Опечатка в теме проходит молча: заводится тема «вне программы» и начинает получать сроки и попадать в тесты. Флаг — `courses[].minitest.extended` из первого `lh today` дня (до первого `lesson_started`): `true` → `--extended`, иначе `--normal`. Исключения — пустой день и продолжение урока в новом чате (§7). (D-11, D-34)
 
 ### События журнала
@@ -155,9 +155,9 @@ cd $HOME/mnt/Learning-hub && TZ='<+05>-5' LH_DATA=$HOME/mnt/Learning-hub-data py
 | `health()` | VPN, вход в Google, остаток лимита (`limit.remaining_percent`, `resets_at`), язык; `limit: null` — счётчик не отдан, это не сбой | Учитель — раз в начале чата; Методист — перед работой с блокнотом |
 | `notebook_ensure(course)` | находит или создаёт блокнот «LH · <курс>», отдаёт `notebook_id`. Блокнот заводят только он и `source_add` (D-51) | Методист, старт курса |
 | `source_add(course, target)` | источник: ссылка http(s) или путь к файлу на Windows; повтор — `exists`; с 45-го — `warning` | Методист, после «да» |
-| `conspect_save(course, topic, text, day?)` | заметка «<тема> · <дата>»: `saved`; уже есть — `exists`, и новый текст НЕ сохраняется; NotebookLM недоступен или у курса ещё нет блокнота — `queued` (`reason: no_notebook`). `day` не передавай | Учитель, после «ок» |
-| `materials(course, topic)` | тест и майнд-карта темы: `ordered` → `in_progress` → `ready`; карта (`mind_map.tree`) готова сразу, тест (`quiz.content`) — после заказа; у курса без блокнота — `no_notebook`, ничего не заказано | Учитель, до урока |
-| `deck(day?, due?)` | колоды «<курс> ГГГГ-ММ-ДД»; без `day` — на дату Windows (`date` в ответе): `nothing_due` или у курсов `decks[]` — `ordered`, `in_progress`, `ready`, `no_notebook` (блокнота нет — колода не заказана); у неготовой — `fallback` (вчерашняя или `null`); у всех курсов `no_notebook` — общий `status: no_notebook` | конец дня |
+| `conspect_save(course, topic, text, day?)` | заметка «<тема> · <дата>»: `saved`; уже есть — `exists`, и новый текст НЕ сохраняется; NotebookLM недоступен — `queued` (`reason` — вид ошибки: vpn, login, limit, unavailable); у курса ещё нет блокнота — `queued` с `reason: no_notebook`. `day` не передавай | Учитель, после «ок» |
+| `materials(course, topic)` | тест и майнд-карта темы: `ordered` → `in_progress` → `ready`; карта (`mind_map.tree`) готова сразу, тест (`quiz.content`) — после заказа; у курса без блокнота или с блокнотом без источников — `no_notebook`, ничего не заказано | Учитель, до урока |
+| `deck(day?, due?)` | колоды «<курс> ГГГГ-ММ-ДД»; без `day` — на дату Windows (`date` в ответе): `nothing_due` или у курсов `decks[]` — `ordered`, `in_progress`, `ready`, `no_notebook` (блокнота нет или в нём нет источников — колода не заказана); у неготовой — `fallback` (вчерашняя или `null`); у всех курсов `no_notebook` — общий `status: no_notebook` | конец дня |
 | `outbox_flush()` | отправляет конспекты из очереди: `sent`, `left`, `notes[]` (`course`, `note_id`, `title`, `status`); `waiting[]` — конспекты курсов без блокнота, остаются в очереди | начало дня |
 | `export(course)` | выгрузка блокнота в папку на Windows | по просьбе оператора |
 | `sync_pull()` | взять свежие данные с GitHub | §5 |

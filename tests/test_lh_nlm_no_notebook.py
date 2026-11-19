@@ -95,6 +95,37 @@ class ConspectWithoutNotebookTest(unittest.TestCase):
         self.assertEqual(titles, ["Градиент · 2026-11-19", "Спрос · 2026-11-19"])
 
 
+class NotebookWithoutSourcesTest(unittest.TestCase):
+    """Блокнот заведён, а источников ещё нет (шаг 4 оборвался после notebook_ensure) — колоду и материалы не
+    заказываем: карточки без источников выйдут пустыми или не о том."""
+
+    def test_deck_and_materials_skip_empty_notebook(self):
+        fake = FakeExecutor()
+        nb = fake.add_notebook("LH · Экономика")  # без источников
+        layer = Layer(lambda: fake)
+        r = run(layer.deck("2026-11-19", due=DUE[1:]))
+        econ = r["data"]["decks"][0]
+        self.assertEqual((r["data"]["status"], econ["status"], econ["notebook_id"]), (NO_NOTEBOOK, NO_NOTEBOOK, nb.id))
+        self.assertIn("нет источников", econ["message_ru"])
+        m = run(layer.materials("Экономика", "Спрос"))
+        self.assertEqual((m["data"]["status"], m["data"]["notebook_id"]), (NO_NOTEBOOK, nb.id))
+        self.assertNotIn("generate", fake.calls)
+
+    def test_zero_counter_rechecked_by_source_list(self):
+        """Счётчик источников в списке блокнотов может быть не заполнен — тогда смотрим список источников."""
+        class ZeroCounter(FakeExecutor):
+            async def list_notebooks(self):
+                nbs = await super().list_notebooks()
+                for x in nbs:
+                    x.sources_count = 0
+                return nbs
+
+        fake = ZeroCounter(courses=("Экономика",))
+        r = run(Layer(lambda: fake).deck("2026-11-19", due=DUE[1:]))
+        self.assertEqual(r["data"]["decks"][0]["status"], "ordered")
+        self.assertIn("list_sources", fake.calls)
+
+
 class EnsureAndSourceStillCreateTest(unittest.TestCase):
     def test_notebook_ensure_creates(self):
         fake = FakeExecutor()

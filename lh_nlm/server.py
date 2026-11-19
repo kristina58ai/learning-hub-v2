@@ -21,7 +21,7 @@ INSTRUCTIONS = (
     "library, sync. message_ru показывай оператору как есть. materials и deck: первый вызов заказывает и сразу "
     "отвечает (status ordered), тот же вызов позже — in_progress или ready; не жди дольше одного вызова. "
     "conspect_save при недоступности NotebookLM кладёт конспект в очередь (status queued) — урок продолжается. "
-    "Блокнот курса заводят только notebook_ensure и source_add: у курса без блокнота materials и deck отвечают "
+    "Блокнот курса заводят только notebook_ensure и source_add: у курса без блокнота или с блокнотом без источников materials и deck отвечают "
     "status no_notebook (ничего не заказано), conspect_save кладёт конспект в очередь. "
     "Удалять блокноты и источники слой не умеет."
 )
@@ -59,13 +59,13 @@ def build(layer: Optional[Layer] = None) -> MCPServer:
         return await layer.conspect_save(course, topic, text, day)
 
     @server.tool(description="Материалы урока по теме: тест и майнд-карта, на русском. Первый вызов заказывает, "
-                             "повторный — статус или готовое содержимое. Блокнота курса нет — status no_notebook.")
+                             "повторный — статус или готовое содержимое. Блокнота курса нет или в нём нет источников — status no_notebook.")
     async def materials(course: str, topic: str) -> Dict[str, Any]:
         return await layer.materials(course, topic)
 
     @server.tool(description="Колоды «<курс> ГГГГ-ММ-ДД» по курсам с темами со сроком. due — список "
                              "[{course, topics: [...]}] (из lh due); не передан — слой спросит lh due сам. "
-                             "Повторный вызов за дату — статус, не второй заказ. Курс без блокнота — "
+                             "Повторный вызов за дату — статус, не второй заказ. Курс без блокнота или без источников — "
                              "status no_notebook, колода не заказывается.")
     async def deck(day: Optional[str] = None, due: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
         return await layer.deck(day, due=due)

@@ -39,7 +39,7 @@ class MindMapNoDuplicateTest(unittest.TestCase):
 class DeckFallbackByMarkTest(unittest.TestCase):
     def test_yesterday_deck_with_notebooklm_title_is_fallback(self):
         fake = FakeExecutor()
-        nb = fake.add_notebook("LH · ML")
+        nb = fake.add_notebook("LH · ML", sources=1)
         fake.artifacts[nb.id] = [ArtifactInfo("old", "Экономика Карточки", "flashcards", "completed",
                                               f"{order_mark('ML 2026-11-16')}. Карточки …")]
         r = run(Layer(lambda: fake).deck("2026-11-17", due=[{"course": "ML", "topics": ["Тема"]}]))

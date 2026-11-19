@@ -211,15 +211,15 @@ class EveningTests(unittest.TestCase):
         self.assertEqual(sum(1 for c in hub.calls if c[:2] == ["lh_nlm", "deck"]), 1)
         self.assertEqual(self.clock["t"], 0.0)  # без ожидания готовности
 
-    def test_materials_skipped_for_course_without_notebook(self):
+    def test_materials_no_notebook_from_layer_is_not_error(self):
+        """Готов ли блокнот, решает слой (один признак, D-51): no_notebook — не ошибка, код выхода 0."""
         hub = FakeHub(today=ok({"courses": [
-            {"id": "econ", "notebook_id": None, "next_topics": [{"id": "dem", "title": "Спрос"}]},
-            {"id": "ml", "notebook_id": "nb-ml", "next_topics": [{"id": "gd", "title": "Градиентный спуск"}]}]}))
+            {"id": "econ", "notebook_id": None, "next_topics": [{"id": "dem", "title": "Спрос"}]}]}),
+            materials=ok({"status": "no_notebook", "notebook_id": None}))
         report = self.run_with(hub)
         self.assertEqual(report["errors"], [])
-        self.assertNotIn(["lh_nlm", "materials", "econ", "Спрос"], hub.calls)
-        self.assertIn(["lh_nlm", "materials", "ml", "Градиентный спуск"], hub.calls)
-        self.assertEqual(report["materials"][0], {"course": "econ", "topic": "Спрос", "status": "no_notebook"})
+        self.assertIn(["lh_nlm", "materials", "econ", "Спрос"], hub.calls)
+        self.assertEqual(report["materials"], [{"course": "econ", "topic": "Спрос", "status": "no_notebook"}])
 
 
 if __name__ == "__main__":

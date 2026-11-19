@@ -49,7 +49,7 @@ class FakeExecutor(Executor):
         self.mind_maps: Dict[str, List[MindMapInfo]] = {}
         self.refreshed = 0
         for course in courses:
-            self.add_notebook(f"LH · {course}")
+            self.add_notebook(f"LH · {course}", sources=1)  # блокнот с источником — колоду есть из чего строить
 
     # --- служебное ---
     def _hit(self, method: str) -> None:

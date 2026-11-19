@@ -39,7 +39,10 @@ def order_mark(name: str) -> str:
 NO_NOTEBOOK = "no_notebook"
 
 
-def no_notebook_message(course: str) -> str:
+def no_notebook_message(course: str, empty: bool = False) -> str:
+    if empty:
+        return (f"В блокноте курса «{course}» ещё нет источников — их добавляет Методист на шаге «блокнот и "
+                "источники» старта курса (source_add); без них колоду и материалы не из чего строить")
     return (f"Блокнот курса «{course}» ещё не заведён — его заводит Методист на шаге «блокнот и источники» "
             "старта курса (notebook_ensure)")
 
@@ -136,6 +139,12 @@ class Layer:
         title = notebook_title(course)
         return next((nb for nb in await ex.list_notebooks() if nb.title == title), None)
 
+    @staticmethod
+    async def has_sources(ex: Executor, nb) -> bool:
+        """В блокноте есть источники: колоду и материалы строят только по ним (D-51). Ноль в списке блокнотов —
+        перепроверка списком источников (счётчик в списке блокнотов может быть не заполнен)."""
+        return nb.sources_count > 0 or bool(await ex.list_sources(nb.id))
+
     @classmethod
     async def course_notebook(cls, ex: Executor, course: str, create: bool = True):
         """Блокнот курса «LH · <курс>»: найти по названию, при отсутствии — создать (D-28). → (блокнот, создан?)
@@ -210,7 +219,8 @@ class Layer:
         return {"status": "saved", "course": course, "notebook_id": nb.id, "note_id": n.id, "title": title}
 
     async def conspect_save(self, course: str, topic: str, text: str, day: Optional[str] = None) -> Dict[str, Any]:
-        """Конспект урока заметкой в блокнот курса (R-12). NotebookLM недоступен — в outbox, урок идёт дальше (R-22)."""
+        """Конспект урока заметкой в блокнот курса (R-12). NotebookLM недоступен или блокнота курса ещё нет (D-51) —
+        в outbox, урок идёт дальше (R-22)."""
         try:
             title = self.conspect_title(topic, day)
             notebook_title(course)
@@ -316,9 +326,10 @@ class Layer:
             if not t:
                 raise LayerError("library", "Не указана тема материалов", retry=False)
             nb = await self.find_notebook(ex, course)
-            if nb is None:  # D-51: без блокнота материалы не из чего строить — урок идёт без них
-                return {"course": course, "topic": t, "notebook_id": None, "status": NO_NOTEBOOK,
-                        "message_ru": no_notebook_message(course) + " — урок идёт без материалов NotebookLM"}
+            if nb is None or not await self.has_sources(ex, nb):  # D-51: материалы не из чего строить
+                return {"course": course, "topic": t, "notebook_id": nb.id if nb else None, "status": NO_NOTEBOOK,
+                        "message_ru": no_notebook_message(course, empty=nb is not None)
+                        + " — урок идёт без материалов NotebookLM"}
             await ex.ensure_language("ru")  # у теста нет своего языка — действует язык аккаунта (T-04)
             quiz = await self.order_or_check(
                 ex, nb.id, "quiz", f"{t} · тест",
@@ -362,9 +373,11 @@ class Layer:
                 title = notebook_title(c["course"])
                 nb = notebooks.get(title)
                 name = f"{c['course']} {d.isoformat()}"
-                if nb is None:  # D-51: колоду без блокнота и источников не заказываем, блокнот не заводим
-                    decks.append({"course": c["course"], "notebook_id": None, "deck": name, "topics": c["topics"],
-                                  "status": NO_NOTEBOOK, "message_ru": no_notebook_message(c["course"])})
+                if nb is None or not await self.has_sources(ex, nb):
+                    # D-51: колоду без блокнота или без источников не заказываем, блокнот не заводим
+                    decks.append({"course": c["course"], "notebook_id": nb.id if nb else None, "deck": name,
+                                  "topics": c["topics"], "status": NO_NOTEBOOK,
+                                  "message_ru": no_notebook_message(c["course"], empty=nb is not None)})
                     continue
                 topics = ", ".join(f"«{t}»" for t in c["topics"])
                 arts = await ex.list_artifacts(nb.id, "flashcards")
