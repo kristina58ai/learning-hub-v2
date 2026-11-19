@@ -32,7 +32,7 @@ TASK_NS = "http://schemas.microsoft.com/windows/2004/02/mit/task"
 FOLDER = "\\Learning-hub\\"
 NETWORK_LOG = "Microsoft-Windows-NetworkProfile/Operational"
 VPN_NETWORK = "happ-default-tun"
-RESULT_WORDS = {0: "ок", 1: "ошибка слоя — вид и текст в журнале", 2: "неверный вызов команды",
+RESULT_WORDS = {0: "ок", 1: "ошибка — вид и текст в журнале", 2: "неверный вызов команды",
                 267009: "идёт сейчас", 267011: "ещё не запускалось"}
 
 TASKS: Dict[str, Dict[str, object]] = {
@@ -43,6 +43,7 @@ TASKS: Dict[str, Dict[str, object]] = {
         "time": "20:45",
         "vpn_trigger": True,
         "time_limit": "PT5M",
+        "log": "lh-nlm.log",
     },
     "evening": {
         "description": "Learning-hub: колоды на сегодня и материалы следующего учебного дня (setup\\evening.py) — "
@@ -52,6 +53,7 @@ TASKS: Dict[str, Dict[str, object]] = {
         "vpn_trigger": False,
         "time_limit": "PT30M",
         "needs_data": True,
+        "log": "evening.log",
     },
 }
 
@@ -290,7 +292,7 @@ def _main(argv: List[str]) -> int:
         say(f"задание {task_path(a.name)}: {info.get('state')}",
             f"последний запуск: {info.get('last_run')} · результат: {result} ({RESULT_WORDS.get(result, 'см. журнал слоя')})",
             f"следующий запуск: {info.get('next_run')} · пропущено запусков: {info.get('missed')}",
-            f"итог команды слоя — в журнале {lh_local_default() / 'logs' / 'lh-nlm.log'}")
+            f"итог — в журнале {lh_local_default() / 'logs' / str(TASKS[a.name]['log'])}")
         return 0
     refuse_in_app()
     if a.command == "install":

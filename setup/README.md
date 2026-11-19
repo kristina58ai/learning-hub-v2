@@ -23,7 +23,9 @@
 | 6 | папка данных: `sync_pull` → `lh init --machine <имя машины>` → `sync_push` | `.machine` (вне git), первый коммит или свежие данные | — |
 | 7 | закрыть Claude Desktop полностью (и в трее), `py -3.12 setup\claude_mcp.py add --data C:\Coding\Learning-hub-data`, запустить приложение | сервер `lh-nlm` в новых чатах и в Cowork | `claude_mcp.py remove` |
 
-Имя машины — латиницей: ноутбук `desktop-f0kal6i`, ПК `desktop-sesojbv` (env_registry §2).
+Имя машины — латиницей: ноутбук `desktop-f0kal6i`, ПК `desktop-sesojbv` (env_registry §2). Часовой пояс Windows —
+«(UTC+05:00) Астана» до шага 5: `powershell Set-TimeZone -Id 'Qyzylorda Standard Time'` (D-50); задания идут по
+местному времени, песочница Cowork — по `TZ` из `project_instructions.md`.
 
 ## Проверки и полезное
 
