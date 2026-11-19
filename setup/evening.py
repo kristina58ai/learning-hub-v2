@@ -25,6 +25,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 ROOT = Path(__file__).resolve().parent.parent  # папка кода, где лежат lh/ и lh_nlm/
 POLL_S = 30.0
 CALL_TIMEOUT_S = 180
+NO_NOTEBOOK = "no_notebook"  # статус слоя у курса без блокнота (lh_nlm.commands.NO_NOTEBOOK, D-51)
 
 Call = Callable[[List[str]], Dict[str, Any]]
 
@@ -125,7 +126,9 @@ def run_evening(call: Call, day: dt.date, wait_ready_s: float = 300.0, sleep: Ca
                 if x.get("status") == "ordered" or (x.get("status") == "in_progress"
                                                     and not deck_recorded(data, x["course"], d)):
                     _record(call, "deck_ordered", x["course"], d, topics_of.get(x["course"], x.get("topics") or []), report)
-            pending = {x["course"] for x in decks if x.get("status") != "ready"}
+            # блокнота у курса ещё нет (D-51) — колоду не заказали, ждать нечего, событий колоды нет
+            no_notebook = sorted(x["course"] for x in decks if x.get("status") == NO_NOTEBOOK)
+            pending = {x["course"] for x in decks if x.get("status") not in ("ready", NO_NOTEBOOK)}
             ready_now = {x["course"] for x in decks if x.get("status") == "ready"}
             deadline = clock() + wait_ready_s
             while pending and clock() < deadline:
@@ -142,7 +145,8 @@ def run_evening(call: Call, day: dt.date, wait_ready_s: float = 300.0, sleep: Ca
                     report["steps"].append({"deck_ready_skipped": course})  # готовность уже записал чат
                     continue
                 _record(call, "deck_ready", course, d, topics_of.get(course, []), report)
-            report["steps"].append({"deck": {"ready": sorted(ready_now), "not_ready": sorted(pending)}})
+            report["steps"].append({"deck": {"ready": sorted(ready_now), "not_ready": sorted(pending),
+                                             "no_notebook": no_notebook}})
         try:
             due_file.unlink()
         except OSError:
@@ -153,6 +157,10 @@ def run_evening(call: Call, day: dt.date, wait_ready_s: float = 300.0, sleep: Ca
         report["errors"].append(f"lh today: {(nxt.get('error') or {}).get('message_ru')}")
     else:
         for c in (nxt.get("data") or {}).get("courses") or []:
+            if not c.get("notebook_id"):  # блокнот не заведён (D-51) — материалы не из чего строить, не зовём
+                report["materials"] += [{"course": c["id"], "topic": t["title"], "status": NO_NOTEBOOK}
+                                        for t in c.get("next_topics") or []]
+                continue
             for t in c.get("next_topics") or []:
                 r = call(["lh_nlm", "materials", c["id"], t["title"]])
                 item = {"course": c["id"], "topic": t["title"],
