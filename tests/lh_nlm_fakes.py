@@ -8,7 +8,7 @@ from __future__ import annotations
 import itertools
 import os
 import tempfile
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Sequence
 
 # Тесты не пишут в настоящую локальную папку слоя (журнал, выгрузка): своя временная.
 os.environ["LH_LOCAL"] = tempfile.mkdtemp(prefix="lh-nlm-tests-")
@@ -30,7 +30,8 @@ class FakeExecutor(Executor):
     DEFAULT_TITLES = {"quiz": "Экономика Тест", "flashcards": "Экономика Карточки"}
 
     def __init__(self, steps_to_ready: int = 2, language: str = "ru", overwrite_title: bool = True,
-                 prompt_in_list: bool = True):
+                 prompt_in_list: bool = True, courses: Sequence[str] = ()):
+        """courses — у каких курсов блокнот «LH · <курс>» уже заведён (шаг «блокнот и источники», D-51)."""
         self.overwrite_title = overwrite_title
         self.prompt_in_list = prompt_in_list
         self.opened = False
@@ -47,6 +48,8 @@ class FakeExecutor(Executor):
         self.progress: Dict[str, int] = {}
         self.mind_maps: Dict[str, List[MindMapInfo]] = {}
         self.refreshed = 0
+        for course in courses:
+            self.add_notebook(f"LH · {course}")
 
     # --- служебное ---
     def _hit(self, method: str) -> None:

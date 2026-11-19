@@ -44,7 +44,7 @@ class ServerTest(unittest.TestCase):
     def setUp(self):
         from lh_nlm.server import build
 
-        self.fake = FakeExecutor()
+        self.fake = FakeExecutor(courses=("ML",))
         self.server = build(Layer(lambda: self.fake))
 
     def test_eleven_tools(self):
@@ -70,7 +70,7 @@ class ServerTest(unittest.TestCase):
 
 class CliTest(unittest.TestCase):
     def call(self, *argv, fake=None):
-        fake = fake or FakeExecutor()
+        fake = fake or FakeExecutor(courses=("ML",))
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             code = cli.main(list(argv), layer_factory=lambda: Layer(lambda: fake))

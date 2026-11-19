@@ -35,6 +35,15 @@ def order_mark(name: str) -> str:
     return f"Набор «{name}»"
 
 
+#: Статус курса, у которого ещё нет блокнота (D-51): колода и материалы его пропускают, конспект ждёт в очереди.
+NO_NOTEBOOK = "no_notebook"
+
+
+def no_notebook_message(course: str) -> str:
+    return (f"Блокнот курса «{course}» ещё не заведён — его заводит Методист на шаге «блокнот и источники» "
+            "старта курса (notebook_ensure)")
+
+
 def safe_name(text: str, limit: int = 60) -> str:
     """Имя файла или папки Windows из заголовка: без запрещённых символов, не длиннее limit."""
     s = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", (text or "").strip()).strip(" ._")
@@ -122,15 +131,21 @@ class Layer:
 
     # --- общее ---
     @staticmethod
-    async def course_notebook(ex: Executor, course: str, create: bool = True):
-        """Блокнот курса «LH · <курс>»: найти по названию, при отсутствии — создать (D-28). → (блокнот, создан?)"""
+    async def find_notebook(ex: Executor, course: str):
+        """Блокнот курса «LH · <курс>» по названию или None — без создания (D-51)."""
         title = notebook_title(course)
-        for nb in await ex.list_notebooks():
-            if nb.title == title:
-                return nb, False
+        return next((nb for nb in await ex.list_notebooks() if nb.title == title), None)
+
+    @classmethod
+    async def course_notebook(cls, ex: Executor, course: str, create: bool = True):
+        """Блокнот курса «LH · <курс>»: найти по названию, при отсутствии — создать (D-28). → (блокнот, создан?)
+        Создают только notebook_ensure и source_add — шаг «блокнот и источники» старта курса (D-51)."""
+        nb = await cls.find_notebook(ex, course)
+        if nb is not None:
+            return nb, False
         if not create:
             raise LayerError("library", f"Блокнот курса «{course}» не найден — сначала notebook_ensure")
-        return await ex.create_notebook(title), True
+        return await ex.create_notebook(notebook_title(course)), True
 
     # --- команды ---
     async def health(self) -> Dict[str, Any]:
@@ -183,8 +198,11 @@ class Layer:
         return f"{topic} · {day or date.today().isoformat()}"
 
     async def _save_note(self, ex: Executor, course: str, title: str, text: str) -> Dict[str, Any]:
-        """Заметка-конспект без дубля: заметка с тем же заголовком уже есть — не создаём вторую."""
-        nb, _ = await self.course_notebook(ex, course)
+        """Заметка-конспект без дубля: заметка с тем же заголовком уже есть — не создаём вторую.
+        Блокнота у курса нет — статус no_notebook, блокнот не заводится (D-51)."""
+        nb = await self.find_notebook(ex, course)
+        if nb is None:
+            return {"status": NO_NOTEBOOK, "course": course, "notebook_id": None, "title": title}
         for n in await ex.list_notes(nb.id):
             if n.title == title:
                 return {"status": "exists", "course": course, "notebook_id": nb.id, "note_id": n.id, "title": title}
@@ -205,9 +223,15 @@ class Layer:
             return await self._save_note(ex, course, title, text)
 
         r = await self.run("conspect_save", body)
-        if r["ok"] or r["error"]["kind"] not in QUEUE_ON:
+        if r["ok"] and r["data"].get("status") == NO_NOTEBOOK:
+            # блокнота ещё нет (D-51) — конспект ждёт в очереди, outbox_flush отправит его после шага «блокнот»
+            reason = {"kind": NO_NOTEBOOK, "message_ru": no_notebook_message(course)}
+            then = "уйдёт командой outbox_flush, когда блокнот курса будет заведён"
+        elif r["ok"] or r["error"]["kind"] not in QUEUE_ON:
             return r
-        reason = r["error"]
+        else:
+            reason = r["error"]
+            then = "уйдёт командой outbox_flush, когда доступ вернётся"
         try:
             path = outbox.put(course, topic, title, text)
         except (LayerError, OSError) as e:
@@ -216,8 +240,7 @@ class Layer:
                                   "сохрани текст вручную", retry=False)
         self.log.info("conspect_save: в outbox %s (%s)", path.name, reason["kind"])
         return ok({"status": "queued", "course": course, "title": title, "outbox_file": path.name,
-                   "reason": reason["kind"], "message_ru": f"{reason['message_ru']}. Конспект в очереди — "
-                                                           "уйдёт командой outbox_flush, когда доступ вернётся"})
+                   "reason": reason["kind"], "message_ru": f"{reason['message_ru']}. Конспект в очереди — {then}"})
 
     async def order_or_check(self, ex: Executor, notebook_id: str, kind: str, name: str,
                              instructions: str, arts: Optional[list] = None) -> Dict[str, Any]:
@@ -292,7 +315,10 @@ class Layer:
             t = (topic or "").strip()
             if not t:
                 raise LayerError("library", "Не указана тема материалов", retry=False)
-            nb, _ = await self.course_notebook(ex, course)
+            nb = await self.find_notebook(ex, course)
+            if nb is None:  # D-51: без блокнота материалы не из чего строить — урок идёт без них
+                return {"course": course, "topic": t, "notebook_id": None, "status": NO_NOTEBOOK,
+                        "message_ru": no_notebook_message(course) + " — урок идёт без материалов NotebookLM"}
             await ex.ensure_language("ru")  # у теста нет своего языка — действует язык аккаунта (T-04)
             quiz = await self.order_or_check(
                 ex, nb.id, "quiz", f"{t} · тест",
@@ -334,9 +360,12 @@ class Layer:
             decks = []
             for c in courses:
                 title = notebook_title(c["course"])
-                nb = notebooks.get(title) or await ex.create_notebook(title)
-                notebooks[title] = nb
+                nb = notebooks.get(title)
                 name = f"{c['course']} {d.isoformat()}"
+                if nb is None:  # D-51: колоду без блокнота и источников не заказываем, блокнот не заводим
+                    decks.append({"course": c["course"], "notebook_id": None, "deck": name, "topics": c["topics"],
+                                  "status": NO_NOTEBOOK, "message_ru": no_notebook_message(c["course"])})
+                    continue
                 topics = ", ".join(f"«{t}»" for t in c["topics"])
                 arts = await ex.list_artifacts(nb.id, "flashcards")
                 y_name = f"{c['course']} {yesterday}"
@@ -351,8 +380,11 @@ class Layer:
                 if res["status"] != "ready":
                     entry["fallback"] = prev[0] if prev else None
                 decks.append(entry)
-            statuses = {x["status"] for x in decks}
-            overall = "ready" if statuses == {"ready"} else ("ordered" if "ordered" in statuses else "in_progress")
+            statuses = {x["status"] for x in decks} - {NO_NOTEBOOK}
+            if not statuses:
+                overall = NO_NOTEBOOK  # ни у одного курса с темами нет блокнота
+            else:
+                overall = "ready" if statuses == {"ready"} else ("ordered" if "ordered" in statuses else "in_progress")
             return {"date": d.isoformat(), "status": overall, "decks": decks}
 
         return await self.run("deck", body, budget_s=self.budget_s - (time.monotonic() - started))
@@ -413,15 +445,19 @@ class Layer:
         except LayerError as e:
             return e.to_response()
         if not files:
-            return ok({"sent": 0, "left": 0, "notes": []})
+            return ok({"sent": 0, "left": 0, "notes": [], "waiting": []})
 
         async def body(ex: Executor):
-            notes = []
+            notes, waiting = [], []
             for path in outbox.pending():  # заново: при повторе уже отправленных файлов нет
                 q = outbox.read(path)
                 res = await self._save_note(ex, q.course, q.title, q.text)
+                if res["status"] == NO_NOTEBOOK:  # D-51: ждёт блокнота курса, файл остаётся в очереди
+                    waiting.append({"course": q.course, "title": q.title, "outbox_file": path.name,
+                                    "message_ru": no_notebook_message(q.course)})
+                    continue
                 path.unlink()
                 notes.append(res)
-            return {"sent": len(notes), "left": len(outbox.pending()), "notes": notes}
+            return {"sent": len(notes), "left": len(outbox.pending()), "notes": notes, "waiting": waiting}
 
         return await self.run("outbox_flush", body)

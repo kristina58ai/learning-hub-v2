@@ -24,7 +24,7 @@ DUE = [{"course": "ML", "topics": ["Градиентный спуск", "Рег�
 
 class DeckTest(unittest.TestCase):
     def setUp(self):
-        self.fake = FakeExecutor(steps_to_ready=2)
+        self.fake = FakeExecutor(steps_to_ready=2, courses=("ML", "Логика"))
         self.layer = Layer(lambda: self.fake)
         f = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8")
         json.dump(DUE, f, ensure_ascii=False)
@@ -67,7 +67,7 @@ class DeckTest(unittest.TestCase):
         self.assertEqual(len(self.decks("ML")), 2)
 
     def test_fallback_yesterday(self):
-        nb = self.fake.add_notebook("LH · ML")
+        nb = next(n for n in self.fake.notebooks.values() if n.title == "LH · ML")
         self.fake.artifacts[nb.id] = [ArtifactInfo("old", "ML 2026-11-16", "flashcards", "completed")]
         r = run(self.layer.deck("2026-11-17", self.due_file))
         ml = r["data"]["decks"][0]
