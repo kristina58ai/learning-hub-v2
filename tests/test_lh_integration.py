@@ -98,13 +98,14 @@ class LayerLinkTest(unittest.TestCase):
         from lh_nlm.commands import Layer
         from lh_nlm_fakes import FakeExecutor
 
-        fake = FakeExecutor()
+        fake = FakeExecutor(courses=("ML",))  # блокнот заведён на старте курса (D-51)
         r = asyncio.run(Layer(lambda: fake).deck("2026-11-09"))
         self.assertTrue(r["ok"], r)
-        self.assertEqual([(x["deck"], x["topics"]) for x in r["data"]["decks"]],
-                         [("ML 2026-11-09", ["Градиентный спуск"])])
+        self.assertEqual([(x["deck"], x["topics"], x["status"]) for x in r["data"]["decks"]],
+                         [("ML 2026-11-09", ["Градиентный спуск"], "ordered")])
         nb = next(iter(fake.notebooks.values()))
         self.assertEqual(nb.title, "LH · ML")
+        self.assertNotIn("create_notebook", fake.calls)
 
 
 if __name__ == "__main__":

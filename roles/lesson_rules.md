@@ -86,7 +86,7 @@ cd $HOME/mnt/Learning-hub && TZ='<+05>-5' LH_DATA=$HOME/mnt/Learning-hub-data py
 ### id в lh, названия в lh-nlm
 
 - В lh: `--course` — id курса (одно слово: Экономика, ML, CS, Логика); `--topic` и `data.topics` — id темы. Название вместо id — только где id нет под рукой: `conspect_sent` по заметкам `outbox_flush` и `deck_*` по ответу `deck` (`decks[].topics`); lh находит тему и по точному названию.
-- В lh-nlm: `course` — тот же id курса (другое написание создаст новый блокнот «LH · …»); `topic` в `materials` и `conspect_save` — точное название темы (`next_topics[].title`): другое написание закажет материалы заново и потратит лимит.
+- В lh-nlm: `course` — тот же id курса (другое написание у `notebook_ensure` и `source_add` заведёт новый блокнот «LH · …», у остальных — даст `no_notebook`); `topic` в `materials` и `conspect_save` — точное название темы (`next_topics[].title`): другое написание закажет материалы заново и потратит лимит.
 - id, названия и флаг расширенного мини-теста бери только из ответов lh, не набирай по памяти. Опечатка в теме проходит молча: заводится тема «вне программы» и начинает получать сроки и попадать в тесты. Флаг — `courses[].minitest.extended` из первого `lh today` дня (до первого `lesson_started`): `true` → `--extended`, иначе `--normal`. Исключения — пустой день и продолжение урока в новом чате (§7). (D-11, D-34)
 
 ### События журнала
@@ -121,7 +121,7 @@ cd $HOME/mnt/Learning-hub && TZ='<+05>-5' LH_DATA=$HOME/mnt/Learning-hub-data py
 | `weak_opened`, `weak_closed` | не писать: слабое место открывает только ошибка, закрывает только верный ответ в мини-тесте следующего урока курса | — | — |
 | `sync_done` | не писать: итог синхронизации — в ответе `sync_push` | — | — |
 
-`deck` ответил `nothing_due` — событий колоды нет. Журнал колод за дату: `grep -h '"type":"deck_' $HOME/mnt/Learning-hub-data/journal/*/*.jsonl | grep '"date":"2026-11-18"'`.
+`deck` ответил `nothing_due` или у курса `no_notebook` — событий колоды (по этому курсу) нет. Журнал колод за дату: `grep -h '"type":"deck_' $HOME/mnt/Learning-hub-data/journal/*/*.jsonl | grep '"date":"2026-11-18"'`.
 
 На расчёты не влияют, только хранятся: `course_created`, `source_approved`, `conspect_*`, `replan_*`, `block_closed`, `final_project`. Поле `added` в `entry_test_done` lh не использует: вводные темы появляются только новой версией программы. (R-5, R-6, R-12, R-13, D-35)
 
@@ -153,12 +153,12 @@ cd $HOME/mnt/Learning-hub && TZ='<+05>-5' LH_DATA=$HOME/mnt/Learning-hub-data py
 | Инструмент | Что делает | Когда |
 |---|---|---|
 | `health()` | VPN, вход в Google, остаток лимита (`limit.remaining_percent`, `resets_at`), язык; `limit: null` — счётчик не отдан, это не сбой | Учитель — раз в начале чата; Методист — перед работой с блокнотом |
-| `notebook_ensure(course)` | находит или создаёт блокнот «LH · <курс>», отдаёт `notebook_id` | Методист, старт курса |
+| `notebook_ensure(course)` | находит или создаёт блокнот «LH · <курс>», отдаёт `notebook_id`. Блокнот заводят только он и `source_add` (D-51) | Методист, старт курса |
 | `source_add(course, target)` | источник: ссылка http(s) или путь к файлу на Windows; повтор — `exists`; с 45-го — `warning` | Методист, после «да» |
-| `conspect_save(course, topic, text, day?)` | заметка «<тема> · <дата>»: `saved`; уже есть — `exists`, и новый текст НЕ сохраняется; NotebookLM недоступен — `queued`. `day` не передавай | Учитель, после «ок» |
-| `materials(course, topic)` | тест и майнд-карта темы: `ordered` → `in_progress` → `ready`; карта (`mind_map.tree`) готова сразу, тест (`quiz.content`) — после заказа | Учитель, до урока |
-| `deck(day?, due?)` | колоды «<курс> ГГГГ-ММ-ДД»; без `day` — на дату Windows (`date` в ответе): `nothing_due` или у курсов `decks[]` — `ordered`, `in_progress`, `ready`; у неготовой — `fallback` (вчерашняя или `null`) | конец дня |
-| `outbox_flush()` | отправляет конспекты из очереди: `sent`, `left`, `notes[]` (`course`, `note_id`, `title`, `status`) | начало дня |
+| `conspect_save(course, topic, text, day?)` | заметка «<тема> · <дата>»: `saved`; уже есть — `exists`, и новый текст НЕ сохраняется; NotebookLM недоступен или у курса ещё нет блокнота — `queued` (`reason: no_notebook`). `day` не передавай | Учитель, после «ок» |
+| `materials(course, topic)` | тест и майнд-карта темы: `ordered` → `in_progress` → `ready`; карта (`mind_map.tree`) готова сразу, тест (`quiz.content`) — после заказа; у курса без блокнота — `no_notebook`, ничего не заказано | Учитель, до урока |
+| `deck(day?, due?)` | колоды «<курс> ГГГГ-ММ-ДД»; без `day` — на дату Windows (`date` в ответе): `nothing_due` или у курсов `decks[]` — `ordered`, `in_progress`, `ready`, `no_notebook` (блокнота нет — колода не заказана); у неготовой — `fallback` (вчерашняя или `null`); у всех курсов `no_notebook` — общий `status: no_notebook` | конец дня |
+| `outbox_flush()` | отправляет конспекты из очереди: `sent`, `left`, `notes[]` (`course`, `note_id`, `title`, `status`); `waiting[]` — конспекты курсов без блокнота, остаются в очереди | начало дня |
 | `export(course)` | выгрузка блокнота в папку на Windows | по просьбе оператора |
 | `sync_pull()` | взять свежие данные с GitHub | §5 |
 | `sync_push()` | отправить данные на GitHub | §5 |
@@ -301,4 +301,4 @@ cd $HOME/mnt/Learning-hub && TZ='<+05>-5' LH_DATA=$HOME/mnt/Learning-hub-data py
 3. Запускать git в песочнице: он оставляет файлы-замки. Синхронизация — только `sync_pull` и `sync_push`.
 4. Менять сроки и очередь: считать их самому, писать события «для подгонки» (`topic_passed` без проверки, `day_completed` раньше конца дня — кроме пустого дня очереди (§7), `weak_opened`, `weak_closed`), ставить `--ts` или `--date`.
 5. Править что-либо в папке кода `$HOME/mnt/Learning-hub`. `CLAUDE.md`, `AGENTS.md` и `.claude/` там — для разработки, к урокам не относятся.
-6. Менять id курса (`lh set <курс> id …`) и названия тем: события старого id потеряют курс, а слой заведёт новый блокнот и закажет материалы заново.
+6. Менять id курса (`lh set <курс> id …`) и названия тем: события старого id потеряют курс, у нового id не будет блокнота, а другое название темы закажет материалы заново.
