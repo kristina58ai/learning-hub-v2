@@ -20,21 +20,25 @@
 | 3 | вход в Google через Firefox (VPN включён): `C:\Coding\Learning-hub\.venv\Scripts\notebooklm.exe login --browser-cookies firefox` | `%USERPROFILE%\.notebooklm\` (D-04); на ноутбуке уже есть с 10.11 | — |
 | 4 | `C:\Coding\Learning-hub\.venv\Scripts\python.exe -m lh_nlm health` (VPN включён, из `C:\Coding\Learning-hub`) | `{"ok": true}`; иначе — сменить сервер VPN (T-14) | — |
 | 5 | `py -3.12 setup\win_tasks.py install auth-refresh`, проверка `… run auth-refresh` и `… status` | задание `\Learning-hub\auth-refresh`: 20:45 ежедневно, пропущенное — при первой возможности, при подключении VPN | `win_tasks.py remove auth-refresh` |
-| 6 | папка данных: `sync_pull` → `lh init --machine <имя машины>` → `sync_push` | `.machine` (вне git), первый коммит или свежие данные | — |
-| 7 | закрыть Claude Desktop полностью (и в трее), `py -3.12 setup\claude_mcp.py add --data C:\Coding\Learning-hub-data`, запустить приложение | сервер `lh-nlm` в новых чатах и в Cowork | `claude_mcp.py remove` |
+| 6 | папка данных — в PowerShell из `C:\Coding\Learning-hub` (глобальной `LH_DATA` нет, D-39): `$env:LH_DATA = 'C:\Coding\Learning-hub-data'`, затем `.venv\Scripts\python.exe -m lh_nlm sync_pull` → `.venv\Scripts\python.exe -m lh init --machine <имя машины>` → `.venv\Scripts\python.exe -m lh_nlm sync_push` | `.machine` (вне git), первый коммит или свежие данные | — |
+| 7 | закрыть Claude Desktop полностью (и в трее), `py -3.12 setup\claude_mcp.py add --data C:\Coding\Learning-hub-data`, запустить приложение | сервер `lh-nlm` в новых чатах и в Cowork | `claude_mcp.py remove`; точный откат — копия из `%USERPROFILE%\.learning-hub\setup\backups\` |
+| 8 | **только на ноутбуке** (D-47): `py -3.12 setup\win_tasks.py install evening --data C:\Coding\Learning-hub-data`, проверка `… run evening` и `… status evening` | задание `\Learning-hub\evening`: 21:00 ежедневно, пропущенное — при первой возможности; колоды на сегодня и материалы следующего дня, итог — `%USERPROFILE%\.learning-hub\logs\evening.log` | `win_tasks.py remove evening` |
 
 Имя машины — латиницей: ноутбук `desktop-f0kal6i`, ПК `desktop-sesojbv` (env_registry §2). Часовой пояс Windows —
-«(UTC+05:00) Астана» до шага 5: `powershell Set-TimeZone -Id 'Qyzylorda Standard Time'` (D-50); задания идут по
-местному времени, песочница Cowork — по `TZ` из `project_instructions.md`.
+UTC+05:00 без летнего времени, до шага 5 (D-50): «(UTC+05:00) Астана» — `powershell Set-TimeZone -Id 'Qyzylorda
+Standard Time'`; «(UTC+05:00) Ашхабад, Ташкент» (`West Asia Standard Time`), который ставит Windows сама, тоже
+годится. Задания идут по местному времени, песочница Cowork — по `TZ` из `project_instructions.md`.
 
 ## Проверки и полезное
 
 - `py -3.12 setup\layer_venv.py check` — окружение: Python, версии, импорт, `pip check`.
 - `py -3.12 setup\user_env.py show` — что в реестре и в этом окне (уже открытые окна переменную не видят).
-- `py -3.12 setup\win_tasks.py status` — последний запуск задания и результат (0 — ок, 1 — ошибка слоя: вид — в журнале).
+- `py -3.12 setup\win_tasks.py status [auth-refresh|evening]` — последний запуск задания и результат (0 — ок,
+  1 — ошибка: вид и текст — в журнале задания, 2 — неверный вызов: например, скрипта ещё нет в основной папке).
 - `py -3.12 setup\win_tasks.py vpn-events` — последние подключения сетей; имя сети туннеля VPN на этой машине
-  (по умолчанию `happ-default-tun`; другое — `--vpn-network <имя>` у `install`). Если задание не срабатывает от
-  включения VPN — `install auth-refresh --hourly` (повтор раз в час).
+  (по умолчанию `happ-default-tun`; другое — ключом скрипта перед командой:
+  `win_tasks.py --vpn-network <имя> install auth-refresh`). Если задание не срабатывает от включения VPN —
+  `install auth-refresh --hourly` (повтор раз в час).
 - `py -3.12 setup\claude_mcp.py find | ps | show` — где файл настроек, какие процессы приложения живы, что записано.
   Проверка на копии: `add --config <копия> --data …`, `diff --config <оригинал> --with <копия>`, `remove --config <копия>`.
 - Журнал слоя — `%USERPROFILE%\.learning-hub\logs\lh-nlm.log`; копии настроек Claude — `…\.learning-hub\setup\backups\`;

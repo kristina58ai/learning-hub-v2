@@ -135,7 +135,41 @@ class EveningTests(unittest.TestCase):
         hub = FakeHub(pull=fail("sync", "Данные разошлись"))
         report = self.run_with(hub)
         self.assertEqual(hub.calls, [["lh_nlm", "sync_pull"]])
-        self.assertTrue(report["errors"][0].startswith("данные разошлись"))
+        self.assertTrue(report["errors"][0].startswith("синхронизация не прошла"))
+        self.assertIn("Данные разошлись", report["errors"][0])
+
+    def write_journal(self, *events):
+        data = Path(self.tmp.name) / "data"
+        month = data / "journal" / "desktop-f0kal6i" / "2026-11.jsonl"
+        month.parent.mkdir(parents=True, exist_ok=True)
+        month.write_text('{"format": 1}\n' + "".join(
+            json.dumps({"ts": "2026-11-18T19:00:00+05:00", "machine": "desktop-f0kal6i", "type": t, "course": "ml",
+                        "data": {"date": "2026-11-18", "topics": ["gd"]}}) + "\n" for t in events), encoding="utf-8")
+        return data
+
+    def run_on(self, hub, data):
+        return evening.run_evening(hub, DAY, 0, sleep=lambda s: None, clock=lambda: 0.0, due_dir=Path(self.tmp.name),
+                                   data=data)
+
+    def test_in_progress_without_record_writes_ordered(self):
+        building = ok({"status": "in_progress", "decks": [{"course": "ml", "status": "in_progress"}]})
+        hub = FakeHub(decks=[building])
+        self.run_on(hub, self.write_journal())
+        self.assertEqual(hub.records(), [("deck_ordered", "ml", {"date": "2026-11-18", "topics": ["gd"]})])
+
+    def test_in_progress_already_ordered_by_chat_writes_nothing(self):
+        building = ok({"status": "in_progress", "decks": [{"course": "ml", "status": "in_progress"}]})
+        hub = FakeHub(decks=[building])
+        self.run_on(hub, self.write_journal("deck_ordered"))
+        self.assertEqual(hub.records(), [])
+
+    def test_ready_already_recorded_by_chat_is_not_repeated(self):
+        hub = FakeHub()
+        report = self.run_on(hub, self.write_journal("deck_ordered", "deck_ready"))
+        self.assertEqual(hub.records(), [])
+        self.assertIn({"deck_ready_skipped": "ml"}, report["steps"])
+        self.assertTrue(evening.deck_recorded(self.write_journal("deck_ordered"), "ml", "2026-11-18"))
+        self.assertFalse(evening.deck_recorded(self.write_journal("deck_ordered"), "ml", "2026-11-18", ("deck_ready",)))
 
     def test_github_offline_does_not_stop(self):
         hub = FakeHub(pull=fail("sync", "Нет связи с GitHub", retry=True))

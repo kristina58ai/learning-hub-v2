@@ -20,7 +20,7 @@ import os
 import sys
 import time
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 ROOT = Path(__file__).resolve().parent.parent  # папка кода, где лежат lh/ и lh_nlm/
 POLL_S = 30.0
@@ -49,9 +49,11 @@ def make_call(python: str, root: Path, env: Dict[str, str], timeout: float = CAL
     return call
 
 
-def deck_recorded(data: Optional[Path], course: str, day: str) -> bool:
-    """Есть ли в журнале (любой машины) deck_ordered или deck_ready этого курса за дату (D-47): тогда сбой вызова
-    в 21:00 не значит, что колода не собралась, — deck_failed не пишем, иначе снимем покрытие тем за эту дату."""
+def deck_recorded(data: Optional[Path], course: str, day: str,
+                  types: Tuple[str, ...] = ("deck_ordered", "deck_ready")) -> bool:
+    """Есть ли в журнале (любой машины) событие из `types` этого курса за дату (D-47). По умолчанию — deck_ordered
+    или deck_ready: тогда сбой вызова в 21:00 не значит, что колода не собралась, — deck_failed не пишем, иначе
+    снимем покрытие тем за эту дату; заказ, который чат уже записал, второй раз не пишем."""
     if data is None:
         return False
     for f in sorted((Path(data) / "journal").glob(f"*/{day[:7]}.jsonl")):
@@ -64,7 +66,7 @@ def deck_recorded(data: Optional[Path], course: str, day: str) -> bool:
                 ev = json.loads(line)
             except ValueError:
                 continue  # оборванная строка — пропускаем, как и lh
-            if (isinstance(ev, dict) and ev.get("type") in ("deck_ordered", "deck_ready") and ev.get("course") == course
+            if (isinstance(ev, dict) and ev.get("type") in types and ev.get("course") == course
                     and str((ev.get("data") or {}).get("date")) == day):
                 return True
     return False
@@ -91,7 +93,8 @@ def run_evening(call: Call, day: dt.date, wait_ready_s: float = 300.0, sleep: Ca
     pull = call(["lh_nlm", "sync_pull"])
     report["steps"].append({"sync_pull": (pull.get("data") or {}).get("status") if pull.get("ok") else _kind(pull)})
     if not pull.get("ok") and _kind(pull) == "sync" and not (pull.get("error") or {}).get("retry"):
-        report["errors"].append("данные разошлись — колоды и материалы не заказаны: " + str(pull["error"].get("message_ru")))
+        report["errors"].append("синхронизация не прошла — колоды и материалы не заказаны: "
+                                + str(pull["error"].get("message_ru")))  # разошлись, не репозиторий, нет git (D-47)
         return report
 
     due = call(["lh", "due", d])
@@ -118,7 +121,9 @@ def run_evening(call: Call, day: dt.date, wait_ready_s: float = 300.0, sleep: Ca
         else:
             decks = (deck.get("data") or {}).get("decks") or []
             for x in decks:
-                if x.get("status") == "ordered":
+                # in_progress — заказ уже был (чат, конец дня); его deck_ordered потерялся — дописываем (lesson_rules §3)
+                if x.get("status") == "ordered" or (x.get("status") == "in_progress"
+                                                    and not deck_recorded(data, x["course"], d)):
                     _record(call, "deck_ordered", x["course"], d, topics_of.get(x["course"], x.get("topics") or []), report)
             pending = {x["course"] for x in decks if x.get("status") != "ready"}
             ready_now = {x["course"] for x in decks if x.get("status") == "ready"}
@@ -133,6 +138,9 @@ def run_evening(call: Call, day: dt.date, wait_ready_s: float = 300.0, sleep: Ca
                         pending.discard(x["course"])
                         ready_now.add(x["course"])
             for course in sorted(ready_now):
+                if deck_recorded(data, course, d, ("deck_ready",)):
+                    report["steps"].append({"deck_ready_skipped": course})  # готовность уже записал чат
+                    continue
                 _record(call, "deck_ready", course, d, topics_of.get(course, []), report)
             report["steps"].append({"deck": {"ready": sorted(ready_now), "not_ready": sorted(pending)}})
         try:
