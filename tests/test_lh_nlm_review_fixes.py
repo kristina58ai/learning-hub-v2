@@ -22,7 +22,7 @@ def run(coro):
 
 class MindMapNoDuplicateTest(unittest.TestCase):
     def test_rename_failures_do_not_duplicate_map(self):
-        fake = FakeExecutor()
+        fake = FakeExecutor(courses=("ML",))
         layer = Layer(lambda: fake)
         fake.fail["rename_mind_map"] = [LayerError("unavailable"), LayerError("unavailable")]
         r1 = run(layer.materials("ML", "Тема"))
@@ -39,14 +39,14 @@ class MindMapNoDuplicateTest(unittest.TestCase):
 class DeckFallbackByMarkTest(unittest.TestCase):
     def test_yesterday_deck_with_notebooklm_title_is_fallback(self):
         fake = FakeExecutor()
-        nb = fake.add_notebook("LH · ML")
+        nb = fake.add_notebook("LH · ML", sources=1)
         fake.artifacts[nb.id] = [ArtifactInfo("old", "Экономика Карточки", "flashcards", "completed",
                                               f"{order_mark('ML 2026-11-16')}. Карточки …")]
         r = run(Layer(lambda: fake).deck("2026-11-17", due=[{"course": "ML", "topics": ["Тема"]}]))
         self.assertEqual(r["data"]["decks"][0]["fallback"], "ML 2026-11-16")
 
     def test_notebooks_listed_once_for_many_courses(self):
-        fake = FakeExecutor()
+        fake = FakeExecutor(courses=[f"К{i}" for i in range(4)])
         due_list = [{"course": f"К{i}", "topics": ["т"]} for i in range(4)]
         r = run(Layer(lambda: fake).deck("2026-11-17", due=due_list))
         self.assertTrue(r["ok"], r)
@@ -73,7 +73,7 @@ class OutboxRetryTest(unittest.TestCase):
             old = os.environ.get("LH_DATA")
             os.environ["LH_DATA"] = tmp
             try:
-                fake = FakeExecutor()
+                fake = FakeExecutor(courses=("ML",))
                 layer = Layer(lambda: fake)
                 fake.fail["open"] = [ValueError("location=unsupported"), ValueError("location=unsupported")]
                 run(layer.conspect_save("ML", "Т1", "текст 1", day="2026-11-17"))

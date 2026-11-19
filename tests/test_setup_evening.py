@@ -34,7 +34,7 @@ class FakeHub:
             {"course": "logic", "topics": [], "topic_ids": []}])
         self.decks = list(decks or [])
         self.today = today if today is not None else ok({"courses": [
-            {"id": "econ", "next_topics": [{"id": "el", "title": "Эластичность"}]}]})
+            {"id": "econ", "notebook_id": "nb-econ", "next_topics": [{"id": "el", "title": "Эластичность"}]}]})
         self.pull = pull or ok({"status": "up_to_date"})
         self.push = list(push or [ok({"status": "pushed"})])
         self.materials = materials or ok({"status": "ordered"})
@@ -105,7 +105,7 @@ class EveningTests(unittest.TestCase):
                       + [building] * 10)
         report = self.run_with(hub, wait=60.0)
         self.assertEqual([r[0] for r in hub.records()], ["deck_ordered"])
-        self.assertIn({"deck": {"ready": [], "not_ready": ["ml"]}}, report["steps"])
+        self.assertIn({"deck": {"ready": [], "not_ready": ["ml"], "no_notebook": []}}, report["steps"])
 
     def test_deck_failure_records_failed_and_continues(self):
         hub = FakeHub(decks=[fail("vpn", "включи VPN", retry=True)])
@@ -187,6 +187,39 @@ class EveningTests(unittest.TestCase):
         tail = hub.calls[-3:]
         self.assertEqual(tail, [["lh_nlm", "sync_push"], ["lh_nlm", "sync_pull"], ["lh_nlm", "sync_push"]])
         self.assertEqual(report["errors"], [])
+
+    def test_course_without_notebook_not_awaited_no_events(self):
+        """D-51: у курса нет блокнота — колода не заказана, ждать нечего, событий колоды нет."""
+        hub = FakeHub(
+            due=ok([{"course": "ml", "topics": ["Градиентный спуск"], "topic_ids": ["gd"]},
+                    {"course": "econ", "topics": ["Спрос"], "topic_ids": ["dem"]}]),
+            decks=[ok({"status": "ordered", "decks": [{"course": "ml", "status": "ordered"},
+                                                      {"course": "econ", "status": "no_notebook"}]}),
+                   ok({"status": "ready", "decks": [{"course": "ml", "status": "ready"},
+                                                    {"course": "econ", "status": "no_notebook"}]})])
+        report = self.run_with(hub)
+        self.assertEqual(report["errors"], [])
+        self.assertEqual([(r[0], r[1]) for r in hub.records()], [("deck_ordered", "ml"), ("deck_ready", "ml")])
+        self.assertIn({"deck": {"ready": ["ml"], "not_ready": [], "no_notebook": ["econ"]}}, report["steps"])
+        self.assertEqual(sum(1 for c in hub.calls if c[:2] == ["lh_nlm", "deck"]), 2)  # один опрос — до готовности ml
+
+    def test_only_course_without_notebook_no_wait(self):
+        hub = FakeHub(due=ok([{"course": "econ", "topics": ["Спрос"], "topic_ids": ["dem"]}]),
+                      decks=[ok({"status": "no_notebook", "decks": [{"course": "econ", "status": "no_notebook"}]})])
+        report = self.run_with(hub)
+        self.assertEqual(hub.records(), [])
+        self.assertEqual(sum(1 for c in hub.calls if c[:2] == ["lh_nlm", "deck"]), 1)
+        self.assertEqual(self.clock["t"], 0.0)  # без ожидания готовности
+
+    def test_materials_no_notebook_from_layer_is_not_error(self):
+        """Готов ли блокнот, решает слой (один признак, D-51): no_notebook — не ошибка, код выхода 0."""
+        hub = FakeHub(today=ok({"courses": [
+            {"id": "econ", "notebook_id": None, "next_topics": [{"id": "dem", "title": "Спрос"}]}]}),
+            materials=ok({"status": "no_notebook", "notebook_id": None}))
+        report = self.run_with(hub)
+        self.assertEqual(report["errors"], [])
+        self.assertIn(["lh_nlm", "materials", "econ", "Спрос"], hub.calls)
+        self.assertEqual(report["materials"], [{"course": "econ", "topic": "Спрос", "status": "no_notebook"}])
 
 
 if __name__ == "__main__":

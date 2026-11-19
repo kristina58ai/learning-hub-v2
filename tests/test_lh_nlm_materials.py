@@ -13,7 +13,7 @@ def run(coro):
 
 class MaterialsTest(unittest.TestCase):
     def setUp(self):
-        self.fake = FakeExecutor(steps_to_ready=2, language="en")
+        self.fake = FakeExecutor(steps_to_ready=2, language="en", courses=("ML",))
         self.layer = Layer(lambda: self.fake)
 
     def quizzes(self):
@@ -66,7 +66,7 @@ class MaterialsTest(unittest.TestCase):
         self.assertEqual(len(self.quizzes()), 1)
 
     def test_registry_fallback_when_prompt_missing(self):
-        fake = FakeExecutor(steps_to_ready=2, prompt_in_list=False)
+        fake = FakeExecutor(steps_to_ready=2, prompt_in_list=False, courses=("ML",))
         layer = Layer(lambda: fake)
         for _ in range(3):
             r = run(layer.materials("ML", "Тема"))

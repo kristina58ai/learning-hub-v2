@@ -21,7 +21,7 @@ class ConspectTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self._old = os.environ.get("LH_DATA")
         os.environ["LH_DATA"] = self.tmp.name
-        self.fake = FakeExecutor()
+        self.fake = FakeExecutor(courses=("ML", "Логика"))
         self.layer = Layer(lambda: self.fake)
 
     def tearDown(self):
@@ -74,7 +74,7 @@ class ConspectTest(unittest.TestCase):
 
     def test_flush_empty_does_not_touch_google(self):
         r = run(self.layer.outbox_flush())
-        self.assertEqual(r["data"], {"sent": 0, "left": 0, "notes": []})
+        self.assertEqual(r["data"], {"sent": 0, "left": 0, "notes": [], "waiting": []})
         self.assertNotIn("open", self.fake.calls)
 
     def test_flush_keeps_files_when_still_down(self):
