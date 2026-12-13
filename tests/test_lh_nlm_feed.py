@@ -102,6 +102,77 @@ class Summary(unittest.TestCase):
         self.assertEqual(result["data"]["warnings"], ["⚠ код отстал — git pull"])
 
 
+class TakeQueue(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        from lh.config import init_data
+
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        init_data(self.root, "laptop")
+        self.old_data = os.environ.get("LH_DATA")
+        self.old_cmd = os.environ.get(feed.ENV)
+        os.environ["LH_DATA"] = str(self.root)
+        os.environ[feed.ENV] = json.dumps(["python", "-m", "gornilo"])
+        self.spawn = feed._spawn
+
+    def tearDown(self):
+        feed._spawn = self.spawn
+        if self.old_data is None:
+            os.environ.pop("LH_DATA", None)
+        else:
+            os.environ["LH_DATA"] = self.old_data
+        if self.old_cmd is None:
+            os.environ.pop(feed.ENV, None)
+        else:
+            os.environ[feed.ENV] = self.old_cmd
+        self.tmp.cleanup()
+
+    def layer(self):
+        return Layer(lambda: None)
+
+    def test_unavailable_queues_once(self):
+        def runner(cmd, timeout):
+            raise subprocess.TimeoutExpired(cmd, timeout)
+
+        feed._spawn = runner
+        first = asyncio.run(self.layer().feed_take("2026-10-01T12-30-00_laptop_24bc"))
+        second = asyncio.run(self.layer().feed_take("2026-10-01T12-30-00_laptop_24bc"))
+        self.assertEqual(first["data"]["status"], "queued")
+        self.assertEqual(second["data"]["status"], "queued")
+        files = list((self.root / "outbox" / "takes").glob("*.md"))
+        self.assertEqual(len(files), 1)
+        self.assertNotIn("проект", files[0].read_text(encoding="utf-8"))
+        queued = [ev for ev in __import__("lh").journal.read_all(self.root)[0] if ev.type == "take_queued"]
+        self.assertEqual(len(queued), 1)
+
+    def test_private_does_not_queue(self):
+        payload = envelope(ok=False, kind="private", message=f"проект {MARKER} скрыт")
+
+        def runner(cmd, timeout):
+            return subprocess.CompletedProcess(cmd, 1, json.dumps(payload, ensure_ascii=False), "")
+
+        feed._spawn = runner
+        result = asyncio.run(self.layer().feed_take("2026-10-01T12-30-00_laptop_24bc"))
+        self.assertEqual(result["data"]["status"], "declined")
+        self.assertFalse((self.root / "outbox" / "takes").exists())
+        text = json.dumps(result, ensure_ascii=False)
+        self.assertNotIn(MARKER, text)
+        journal_text = "\n".join(p.read_text(encoding="utf-8") for p in (self.root / "journal").rglob("*.jsonl"))
+        self.assertNotIn(MARKER, journal_text)
+
+    def test_untake_drops_the_queue_file(self):
+        def runner(cmd, timeout):
+            raise subprocess.TimeoutExpired(cmd, timeout)
+
+        feed._spawn = runner
+        event = "2026-10-01T12-30-00_laptop_24bc"
+        asyncio.run(self.layer().feed_take(event))
+        dropped = asyncio.run(self.layer().feed_untake(event))
+        self.assertEqual(dropped["data"]["status"], "dropped")
+        self.assertEqual(list((self.root / "outbox" / "takes").glob("*.md")), [])
+
+
 class FeedProcess(unittest.TestCase):
     def test_real_subprocess_reads_json(self):
         import sys

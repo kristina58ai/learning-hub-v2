@@ -19,6 +19,7 @@ from . import feed as feed_mod
 from . import health as health_mod
 from . import jobs, outbox
 from . import sync as sync_mod
+from . import takes as takes_mod
 from .config import (COMMAND_BUDGET_S, SOURCE_LIMIT, SOURCE_WARN_FROM, get_logger, local_dir,
                      notebook_title)
 from .executors.base import DONE, IN_PROGRESS, Executor
@@ -438,6 +439,18 @@ class Layer:
 
         return await self.run("auth_refresh", body)
 
+    def _take_journal(self, etype: str, event: str) -> None:
+        """Постановка и отправка отметки — в журнал хаба. Сбой журнала отметку не отменяет."""
+        try:
+            from lh import journal
+            from lh.config import data_dir as hub_data
+
+            root = hub_data(required=False)
+            if root is not None:
+                journal.append(root, etype, data={"event": event})
+        except Exception as exc:  # noqa: BLE001 — в журнал не пишем текст, в нём мог быть путь
+            self.log.info("журнал %s не записан: %s", etype, type(exc).__name__)
+
     async def feed_summary(self) -> Dict[str, Any]:
         """Сводка ленты по подписке learning-hub. Это и вход хаба в ленту."""
         async def body(_ex: Any):
@@ -454,6 +467,66 @@ class Layer:
 
         return await self.run("feed_summary", body, google=False, retry_unavailable=False)
 
+    async def feed_take(self, event: str) -> Dict[str, Any]:
+        """Отметка «взято как задание». Лента недоступна — файл в очереди, урок не ждёт."""
+        async def body(_ex: Any):
+            event_id = takes_mod.check_event(event)
+            try:
+                reply = await asyncio.to_thread(feed_mod.take, event_id)
+            except feed_mod.FeedPrivate:
+                return {"status": "declined", "event": event_id}
+            except feed_mod.FeedDown:
+                _path, created = takes_mod.put(event_id)
+                if created:
+                    self._take_journal("take_queued", event_id)
+                return {"status": "queued", "event": event_id}
+            except feed_mod.FeedRefused as exc:
+                raise LayerError("library", exc.message_ru, retry=False)
+            if reply.data.get("new") is not False:
+                self._take_journal("take_sent", event_id)
+            return {"status": "taken", "event": event_id, "new": reply.data.get("new", True)}
+
+        return await self.run("feed_take", body, google=False, retry_unavailable=False)
+
+    async def feed_untake(self, event: str) -> Dict[str, Any]:
+        """Отмена. Пока отметка в очереди — файл удаляется, лента не зовётся."""
+        async def body(_ex: Any):
+            event_id = takes_mod.check_event(event)
+            if takes_mod.drop(event_id) is not None:
+                return {"status": "dropped", "event": event_id}
+            try:
+                await asyncio.to_thread(feed_mod.untake, event_id)
+            except feed_mod.FeedPrivate:
+                return {"status": "declined", "event": event_id}
+            except feed_mod.FeedDown as exc:
+                raise feed_mod.as_layer_down(exc)
+            except feed_mod.FeedRefused as exc:
+                raise LayerError("library", exc.message_ru, retry=False)
+            return {"status": "cancelled", "event": event_id}
+
+        return await self.run("feed_untake", body, google=False, retry_unavailable=False)
+
+    def flush_takes(self) -> Dict[str, int]:
+        """Отправить очередь. Лента снова недоступна — файлы остаются, синхронизация не ломается."""
+        sent = 0
+        for path in takes_mod.pending():
+            event_id = takes_mod.read_event(path)
+            try:
+                reply = feed_mod.take(event_id)
+            except feed_mod.FeedDown:
+                break
+            except feed_mod.FeedPrivate:
+                path.unlink(missing_ok=True)
+                continue
+            except feed_mod.FeedRefused:
+                path.unlink(missing_ok=True)
+                continue
+            path.unlink(missing_ok=True)
+            if reply.data.get("new") is not False:
+                self._take_journal("take_sent", event_id)
+            sent += 1
+        return {"sent": sent, "left": len(takes_mod.pending())}
+
     async def sync_pull(self) -> Dict[str, Any]:
         """Взять свежие данные хаба с GitHub — в начале урока (D-21); только перемотка, разошлись — стоп."""
         async def body(_ex: Any):
@@ -464,9 +537,12 @@ class Layer:
     async def sync_push(self) -> Dict[str, Any]:
         """Отправить данные хаба на GitHub — в конце урока (D-21); на GitHub новое — стоп, сначала sync_pull."""
         async def body(_ex: Any):
-            return await asyncio.to_thread(sync_mod.push)
+            result = await asyncio.to_thread(sync_mod.push)
+            result["takes"] = self.flush_takes()
+            return result
 
-        return await self.run("sync_push", body, google=False, retry_unavailable=False)
+        return await self.run("sync_push", body, google=False, retry_unavailable=False,
+                              budget_s=feed_mod.SYNC_BUDGET_S)
 
     async def outbox_flush(self) -> Dict[str, Any]:
         """Отправить конспекты из outbox; отправленный файл удаляется. Пусто — без обращения к Google."""

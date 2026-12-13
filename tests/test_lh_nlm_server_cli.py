@@ -20,7 +20,7 @@ from lh_nlm_fakes import FakeExecutor
 HAS_MCP = importlib.util.find_spec("mcp") is not None
 REPO = Path(__file__).resolve().parents[1]
 TOOLS = {"health", "notebook_ensure", "source_add", "conspect_save", "materials", "deck", "outbox_flush",
-         "export", "sync_pull", "sync_push", "auth_refresh", "feed_summary"}
+         "export", "sync_pull", "sync_push", "auth_refresh", "feed_summary", "feed_take", "feed_untake"}
 
 
 def run(coro):
