@@ -46,6 +46,17 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_parser("outbox_flush", help="отправить конспекты из очереди")
     s = sub.add_parser("export", help="выгрузить блокнот курса в локальную папку")
     s.add_argument("course")
+    sub.add_parser("feed_summary", help="сводка ленты по подписке learning-hub")
+    s = sub.add_parser("feed_take", help="отметка «взято как задание»")
+    s.add_argument("event")
+    s = sub.add_parser("feed_untake", help="отмена отметки «взято»")
+    s.add_argument("event")
+    s = sub.add_parser("feed_calendar", help="запись календаря: срок проекта или отложенный тест")
+    s.add_argument("--course", required=True)
+    s.add_argument("--kind", required=True, choices=("срок", "тест"))
+    s.add_argument("--date", required=True)
+    s.add_argument("--title", required=True)
+    s.add_argument("--link", default="")
     sub.add_parser("sync_pull", help="взять свежие данные хаба с GitHub")
     sub.add_parser("sync_push", help="отправить данные хаба на GitHub")
     sub.add_parser("auth_refresh", help="продлить вход в Google")
@@ -77,6 +88,14 @@ async def _dispatch(layer: Layer, a: argparse.Namespace) -> dict:
         return await layer.outbox_flush()
     if c == "export":
         return await layer.export(a.course)
+    if c == "feed_summary":
+        return await layer.feed_summary()
+    if c == "feed_take":
+        return await layer.feed_take(a.event)
+    if c == "feed_untake":
+        return await layer.feed_untake(a.event)
+    if c == "feed_calendar":
+        return await layer.feed_calendar(a.course, a.kind, a.date, a.title, a.link)
     if c == "sync_pull":
         return await layer.sync_pull()
     if c == "sync_push":

@@ -16,7 +16,8 @@
 
 Запись сервера: python.exe окружения слоя, `-m lh_nlm.server` (stdio), env — `PYTHONPATH` (основная папка кода:
 пакета нет, `-I` не используется), `LH_DATA`, `LH_LOCAL` (явно: передаёт ли приложение окружение пользователя,
-не проверено). Поле рабочей папки не пишется — в формате настроек его нет.
+не проверено) и `LH_FEED_CMD`, если переменная уже записана установщиком ленты. Поле рабочей папки не пишется —
+в формате настроек его нет.
 """
 from __future__ import annotations
 
@@ -131,11 +132,13 @@ def wait_closed(list_fn: Callable[[], List[Tuple[int, str]]], timeout_s: float,
         sleep(WAIT_STEP_S)
 
 
-def server_entry(root: Path, data: Path, local: Path) -> Dict[str, object]:
+def server_entry(root: Path, data: Path, local: Path, feed: Optional[str] = None) -> Dict[str, object]:
     root = Path(root)
+    env = {"PYTHONPATH": str(root), "LH_DATA": str(Path(data)), "LH_LOCAL": str(Path(local))}
+    if feed:
+        env["LH_FEED_CMD"] = feed
     return {"command": str(root / ".venv" / "Scripts" / "python.exe"),
-            "args": ["-m", "lh_nlm.server"],
-            "env": {"PYTHONPATH": str(root), "LH_DATA": str(Path(data)), "LH_LOCAL": str(Path(local))}}
+            "args": ["-m", "lh_nlm.server"], "env": env}
 
 
 def read_config(path: Path) -> Dict[str, object]:
@@ -293,7 +296,9 @@ def _main(argv: List[str]) -> int:
         for f, what in ((data / ".machine", "имя машины (lh init --machine)"), (root / "lh", "расписание lh в папке кода")):
             if not f.exists():
                 say(f"внимание: нет {what} — {f}")
-        say(*change(path, lambda cfg: merge_add(cfg, server_entry(root, data, local)), real, local, a.timeout))
+        from feed_env import current as feed_current
+        say(*change(path, lambda cfg: merge_add(cfg, server_entry(root, data, local, feed_current())),
+                    real, local, a.timeout))
         if real:
             say("запусти Claude Desktop: сервер lh-nlm появится в новых чатах и в Cowork")
         return 0

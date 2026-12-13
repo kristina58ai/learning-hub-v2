@@ -1,4 +1,4 @@
-"""Сервер MCP и командная строка: 11 инструментов, единый ответ, stdio-проба без Google."""
+"""Сервер MCP и командная строка: инструменты слоя и ленты, единый ответ, stdio-проба без Google."""
 import asyncio
 import contextlib
 import importlib.util
@@ -20,7 +20,8 @@ from lh_nlm_fakes import FakeExecutor
 HAS_MCP = importlib.util.find_spec("mcp") is not None
 REPO = Path(__file__).resolve().parents[1]
 TOOLS = {"health", "notebook_ensure", "source_add", "conspect_save", "materials", "deck", "outbox_flush",
-         "export", "sync_pull", "sync_push", "auth_refresh"}
+         "export", "sync_pull", "sync_push", "auth_refresh",
+         "feed_summary", "feed_take", "feed_untake", "feed_calendar"}
 
 
 def run(coro):
@@ -47,7 +48,7 @@ class ServerTest(unittest.TestCase):
         self.fake = FakeExecutor(courses=("ML",))
         self.server = build(Layer(lambda: self.fake))
 
-    def test_eleven_tools(self):
+    def test_tool_names(self):
         names = {t.name for t in run(self.server.list_tools())}
         self.assertEqual(names, TOOLS)
 

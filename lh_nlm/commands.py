@@ -15,9 +15,12 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, Optional
 
 from . import due as due_mod
+from . import calendar_feed
+from . import feed as feed_mod
 from . import health as health_mod
 from . import jobs, outbox
 from . import sync as sync_mod
+from . import takes as takes_mod
 from .config import (COMMAND_BUDGET_S, SOURCE_LIMIT, SOURCE_WARN_FROM, get_logger, local_dir,
                      notebook_title)
 from .executors.base import DONE, IN_PROGRESS, Executor
@@ -437,19 +440,203 @@ class Layer:
 
         return await self.run("auth_refresh", body)
 
-    async def sync_pull(self) -> Dict[str, Any]:
-        """Взять свежие данные хаба с GitHub — в начале урока (D-21); только перемотка, разошлись — стоп."""
+    def _take_journal(self, etype: str, event: str) -> None:
+        """Постановка и отправка отметки — в журнал хаба. Сбой журнала отметку не отменяет."""
+        try:
+            from lh import journal
+            from lh.config import data_dir as hub_data
+
+            root = hub_data(required=False)
+            if root is not None:
+                journal.append(root, etype, data={"event": event})
+        except Exception as exc:  # noqa: BLE001 — в журнал не пишем текст, в нём мог быть путь
+            self.log.info("журнал %s не записан: %s", etype, type(exc).__name__)
+
+    async def feed_summary(self) -> Dict[str, Any]:
+        """Сводка ленты по подписке learning-hub. Это и вход хаба в ленту."""
         async def body(_ex: Any):
-            return await asyncio.to_thread(sync_mod.pull)
+            try:
+                reply = await asyncio.to_thread(feed_mod.summary)
+            except feed_mod.FeedPrivate:
+                return {"status": "declined", "events": [], "warnings": []}
+            except feed_mod.FeedDown as exc:
+                raise feed_mod.as_layer_down(exc)
+            except feed_mod.FeedRefused as exc:
+                raise LayerError("library", exc.message_ru, retry=False)
+            return {"events": reply.data.get("events") or [], "warnings": reply.warnings,
+                    "version": reply.version}
+
+        return await self.run("feed_summary", body, google=False, retry_unavailable=False)
+
+    async def feed_take(self, event: str) -> Dict[str, Any]:
+        """Отметка «взято как задание». Лента недоступна — файл в очереди, урок не ждёт."""
+        async def body(_ex: Any):
+            event_id = takes_mod.check_event(event)
+            try:
+                reply = await asyncio.to_thread(feed_mod.take, event_id)
+            except feed_mod.FeedPrivate:
+                return {"status": "declined", "event": event_id}
+            except feed_mod.FeedDown:
+                _path, created = takes_mod.put(event_id)
+                if created:
+                    self._take_journal("take_queued", event_id)
+                return {"status": "queued", "event": event_id}
+            except feed_mod.FeedRefused as exc:
+                raise LayerError("library", exc.message_ru, retry=False)
+            if reply.data.get("new") is not False:
+                self._take_journal("take_sent", event_id)
+            return {"status": "taken", "event": event_id, "new": reply.data.get("new", True)}
+
+        return await self.run("feed_take", body, google=False, retry_unavailable=False)
+
+    async def feed_untake(self, event: str) -> Dict[str, Any]:
+        """Отмена. Пока отметка в очереди — файл удаляется, лента не зовётся."""
+        async def body(_ex: Any):
+            event_id = takes_mod.check_event(event)
+            if takes_mod.drop(event_id) is not None:
+                return {"status": "dropped", "event": event_id}
+            try:
+                await asyncio.to_thread(feed_mod.untake, event_id)
+            except feed_mod.FeedPrivate:
+                return {"status": "declined", "event": event_id}
+            except feed_mod.FeedDown as exc:
+                raise feed_mod.as_layer_down(exc)
+            except feed_mod.FeedRefused as exc:
+                raise LayerError("library", exc.message_ru, retry=False)
+            return {"status": "cancelled", "event": event_id}
+
+        return await self.run("feed_untake", body, google=False, retry_unavailable=False)
+
+    async def feed_calendar(self, course: str, kind: str, day: str, title: str,
+                            link: str = "") -> Dict[str, Any]:
+        """Пропуск записи календаря. В Google её ставит чат, после «да» оператора."""
+        async def body(_ex: Any):
+            title_text = " ".join((title or "").split())
+            if not title_text:
+                raise LayerError("library", "Нужен заголовок задачи — одна строка", retry=False)
+            existing = calendar_feed.load(course, day, kind)
+            if existing:
+                existing["status"] = "same"
+                return existing
+            try:
+                names = await asyncio.to_thread(feed_mod.private_names)
+            except feed_mod.FeedPrivate:
+                return {"status": "declined"}
+            except feed_mod.FeedDown as exc:
+                raise feed_mod.as_layer_down(exc)
+            except feed_mod.FeedRefused as exc:
+                raise LayerError("library", exc.message_ru, retry=False)
+            if feed_mod.hits_private(title_text, names) or (link and feed_mod.hits_private(link, names)):
+                self.log.info("календарь не записан: не проходит проверку имён")
+                return {"status": "declined"}
+            try:
+                reply = await asyncio.to_thread(feed_mod.calendar_entry, day, title_text, link)
+            except feed_mod.FeedPrivate:
+                return {"status": "declined"}
+            except feed_mod.FeedDown as exc:
+                raise feed_mod.as_layer_down(exc)
+            except feed_mod.FeedRefused as exc:
+                raise LayerError("library", exc.message_ru, retry=False)
+            data = reply.data
+            stored = {"title": title_text, "key": str(data.get("key") or ""),
+                      "summary": str(data.get("summary") or title_text), "link": link}
+            calendar_feed.save(course, day, kind, stored)
+            return {"status": "ready", "course": course, "date": day, "kind": kind, **stored}
+
+        return await self.run("feed_calendar", body, google=False, retry_unavailable=False)
+
+    def flush_takes(self) -> Dict[str, int]:
+        """Отправить очередь. Лента снова недоступна — файлы остаются, синхронизация не ломается."""
+        sent = 0
+        for path in takes_mod.pending():
+            event_id = takes_mod.read_event(path)
+            try:
+                reply = feed_mod.take(event_id)
+            except feed_mod.FeedDown:
+                break
+            except feed_mod.FeedPrivate:
+                path.unlink(missing_ok=True)
+                continue
+            except feed_mod.FeedRefused:
+                path.unlink(missing_ok=True)
+                continue
+            path.unlink(missing_ok=True)
+            if reply.data.get("new") is not False:
+                self._take_journal("take_sent", event_id)
+            sent += 1
+        return {"sent": sent, "left": len(takes_mod.pending())}
+
+    def deliver_studied(self) -> Dict[str, int]:
+        """Отдать файлы «изучено» без изменений. Имя из списка приватных не уходит и не пишется в журнал."""
+        from lh import projects
+        from lh.config import data_dir as hub_data
+
+        empty = {"sent": 0, "left": 0, "held": 0}
+        root = hub_data(required=False)
+        if root is None:
+            return empty
+        try:
+            projects.assemble_pending(root)
+        except Exception as exc:  # noqa: BLE001
+            self.log.info("сборка изучено не вышла: %s", type(exc).__name__)
+        try:
+            names = feed_mod.private_names()
+        except (feed_mod.FeedDown, feed_mod.FeedPrivate, feed_mod.FeedRefused):
+            self.log.info("список приватных имён не прочитан — изучено ждёт")
+            return {"sent": 0, "left": len(projects.iter_unhanded(root)), "held": 0}
+        sent = held = 0
+        for meta in projects.iter_unhanded(root):
+            event = meta["_path"].with_name(meta["_path"].stem + ".event.md")
+            if not event.is_file():
+                continue
+            text = event.read_text(encoding="utf-8")
+            if feed_mod.hits_private(text, names):
+                held += 1
+                self.log.info("изучено не отдано: не проходит проверку имён")
+                continue
+            try:
+                feed_mod.announce(str(event))
+            except feed_mod.FeedDown:
+                break
+            except (feed_mod.FeedPrivate, feed_mod.FeedRefused):
+                self.log.info("изучено не отдано: отказ ленты")
+                continue
+            projects.mark_handed(root, meta["course"], int(meta["number"]))
+            sent += 1
+        return {"sent": sent, "left": len(projects.iter_unhanded(root)), "held": held}
+
+    async def sync_pull(self) -> Dict[str, Any]:
+        """Взять свежие данные хаба с GitHub — в начале урока (D-21); только перемотка, разошлись — стоп.
+
+        После git — сводка хаба (D-63): предупреждения первой строкой ответа. Сбой ленты синхронизацию не ломает.
+        """
+        async def body(_ex: Any):
+            result = await asyncio.to_thread(sync_mod.pull)
+            try:
+                reply = await asyncio.to_thread(feed_mod.summary)
+            except feed_mod.FeedPrivate:
+                result["feed_warnings"] = []
+            except feed_mod.FeedDown as exc:
+                result["feed_warnings"] = ["⚠ " + exc.message_ru]
+            except feed_mod.FeedRefused:
+                result["feed_warnings"] = []
+            else:
+                result["feed_warnings"] = list(reply.warnings)
+                result["events"] = reply.data.get("events") or []
+            return result
 
         return await self.run("sync_pull", body, google=False, retry_unavailable=False)
 
     async def sync_push(self) -> Dict[str, Any]:
         """Отправить данные хаба на GitHub — в конце урока (D-21); на GitHub новое — стоп, сначала sync_pull."""
         async def body(_ex: Any):
-            return await asyncio.to_thread(sync_mod.push)
+            result = await asyncio.to_thread(sync_mod.push)
+            result["takes"] = self.flush_takes()
+            result["studied"] = self.deliver_studied()
+            return result
 
-        return await self.run("sync_push", body, google=False, retry_unavailable=False)
+        return await self.run("sync_push", body, google=False, retry_unavailable=False,
+                              budget_s=feed_mod.SYNC_BUDGET_S)
 
     async def outbox_flush(self) -> Dict[str, Any]:
         """Отправить конспекты из outbox; отправленный файл удаляется. Пусто — без обращения к Google."""

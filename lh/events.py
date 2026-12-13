@@ -27,6 +27,8 @@ SPEC: Dict[str, Tuple[bool, bool, Dict[str, type]]] = {
     "delayed_test": (True, True, {"score": (int, float)}),  # type: ignore[dict-item]
     "conspect_queued": (True, True, {}),
     "conspect_sent": (True, True, {}),                      # data.note_id?
+    "take_queued": (False, False, {"event": str}),          # D-64: постановка в очередь, без курса
+    "take_sent": (False, False, {"event": str}),
     "deck_ordered": (True, False, {"date": str, "topics": list}),
     "deck_ready": (True, False, {"date": str, "topics": list}),
     "deck_failed": (True, False, {"date": str, "topics": list}),

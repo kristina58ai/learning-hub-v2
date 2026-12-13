@@ -7,6 +7,7 @@
     status <курс> [--date Д]             состояние курса
     set <курс> <поле> <значение>         правка заголовка файла курса (номер блокнота — D-28)
     init [--machine ИМЯ]                 каркас папки данных
+    project open|pass                    итоговый проект: завести и один раз сдать
 
 Ответ `{ok: true, data}` или `{ok: false, error: {kind, message_ru, retry}}`; код выхода 0 / 1, неверный вызов — 2.
 """
@@ -21,6 +22,7 @@ from typing import Any, Dict, List, Optional
 
 from . import journal, schedule
 from .config import LhError, data_dir, init_data
+from . import projects as projects_mod
 from .formats import Profile, load_profile, load_sources, set_field
 from .state import HubState, build
 
@@ -130,6 +132,19 @@ def _parser() -> argparse.ArgumentParser:
     s.add_argument("value")
     s = sub.add_parser("init", help="каркас папки данных")
     s.add_argument("--machine")
+    s = sub.add_parser("project", help="итоговый проект блока")
+    action = s.add_subparsers(dest="action", required=True)
+    o = action.add_parser("open", help="завести проект: фраза, метки, ссылка и абзац до сдачи")
+    o.add_argument("--course", required=True)
+    o.add_argument("--phrase", required=True)
+    o.add_argument("--tags", required=True, help="2 или 3 метки через запятую")
+    o.add_argument("--link", required=True)
+    o.add_argument("--paragraph", default="")
+    o.add_argument("--paragraph-by", default="написано оператором")
+    o.add_argument("--deadline", default="")
+    pss = action.add_parser("pass", help="перевести в «сдан» и один раз записать файл события")
+    pss.add_argument("--course", required=True)
+    pss.add_argument("--number", required=True, type=int)
     return p
 
 
@@ -153,6 +168,12 @@ def run(a: argparse.Namespace) -> Any:
         except ValueError:
             raise LhError("input", f"--ts — время ISO, например 2026-11-18T10:00:00+03:00; получено «{a.ts}»")
         return journal.append(root, a.type, a.course, a.topic, payload, ts).to_dict()
+    if c == "project":
+        if a.action == "open":
+            tags = [part.strip() for part in a.tags.split(",") if part.strip()]
+            return projects_mod.open_project(root, a.course, a.phrase, tags, a.link, a.paragraph,
+                                             a.paragraph_by, a.deadline)
+        return projects_mod.pass_project(root, a.course, a.number)
     if c == "set":
         state = build(root)
         course = _course(state, a.course)

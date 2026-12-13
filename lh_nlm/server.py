@@ -2,7 +2,7 @@
 
     python -m lh_nlm.server
 
-11 инструментов = команды AS §7.4 (+ `sync_push`); ответ каждого — единый `{ok, data}` / `{ok:false, error}`.
+Инструменты слоя и ленты; ответ каждого — единый `{ok, data}` / `{ok:false, error}`.
 Одно подключение к NotebookLM живёт, пока жив сервер; stdout занят протоколом — журнал только в файл.
 """
 from __future__ import annotations
@@ -78,6 +78,25 @@ def build(layer: Optional[Layer] = None) -> MCPServer:
     @server.tool(description="Выгрузить блокнот курса (заметки, источники) в локальную папку для ручного хранения.")
     async def export(course: str) -> Dict[str, Any]:
         return await layer.export(course)
+
+    @server.tool(description="Сводка ленты Горнила по подписке learning-hub: события и предупреждения. "
+                             "Это и отметка входа хаба.")
+    async def feed_summary() -> Dict[str, Any]:
+        return await layer.feed_summary()
+
+    @server.tool(description="Отметить событие ленты как взятое в задание. Ставит только Учитель после "
+                             "использования в уроке. Лента недоступна — отметка в очереди (status queued).")
+    async def feed_take(event: str) -> Dict[str, Any]:
+        return await layer.feed_take(event)
+
+    @server.tool(description="Отменить отметку «взято». Если она ещё в очереди — очередь очищается, лента не зовётся.")
+    async def feed_untake(event: str) -> Dict[str, Any]:
+        return await layer.feed_untake(event)
+
+    @server.tool(description="Запись календаря: срок итогового проекта (kind=срок) или отложенный тест (kind=тест). "
+                             "Один пункт на курс, дату и вид. В Google задачу ставит чат после «да» оператора.")
+    async def feed_calendar(course: str, kind: str, day: str, title: str, link: str = "") -> Dict[str, Any]:
+        return await layer.feed_calendar(course, kind, day, title, link)
 
     @server.tool(description="Взять свежие данные хаба с GitHub (начало урока): только перемотка, разошлись — стоп.")
     async def sync_pull() -> Dict[str, Any]:
