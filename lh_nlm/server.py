@@ -93,6 +93,11 @@ def build(layer: Optional[Layer] = None) -> MCPServer:
     async def feed_untake(event: str) -> Dict[str, Any]:
         return await layer.feed_untake(event)
 
+    @server.tool(description="Запись календаря: срок итогового проекта (kind=срок) или отложенный тест (kind=тест). "
+                             "Один пункт на курс, дату и вид. В Google задачу ставит чат после «да» оператора.")
+    async def feed_calendar(course: str, kind: str, day: str, title: str, link: str = "") -> Dict[str, Any]:
+        return await layer.feed_calendar(course, kind, day, title, link)
+
     @server.tool(description="Взять свежие данные хаба с GitHub (начало урока): только перемотка, разошлись — стоп.")
     async def sync_pull() -> Dict[str, Any]:
         return await layer.sync_pull()

@@ -169,6 +169,58 @@ class Studied(unittest.TestCase):
         self.assertEqual(event.read_text(encoding="utf-8"), before.replace("Собрал очередь дней", MARKER))
 
 
+class Calendar(unittest.TestCase):
+    def setUp(self):
+        from lh_fixtures import DataDir
+
+        self.data = DataDir()
+        self.data.course("ML")
+        self.old_cmd = os.environ.get(feed.ENV)
+        os.environ[feed.ENV] = json.dumps(["python", "-m", "gornilo"])
+        self.spawn = feed._spawn
+        self.calls = []
+
+    def tearDown(self):
+        feed._spawn = self.spawn
+        if self.old_cmd is None:
+            os.environ.pop(feed.ENV, None)
+        else:
+            os.environ[feed.ENV] = self.old_cmd
+        self.data.close()
+
+    def runner(self, names):
+        def run(cmd, timeout):
+            self.calls.append(list(cmd))
+            if "names" in cmd:
+                payload = envelope(data={"names": names})
+            else:
+                payload = envelope(data={"key": "gornilo-abc", "summary": cmd[cmd.index("--title") + 1],
+                                        "date": cmd[cmd.index("--date") + 1]})
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(payload, ensure_ascii=False), "")
+        return run
+
+    def test_two_kinds_one_day_and_a_private_title(self):
+        feed._spawn = self.runner([])
+        layer = Layer(lambda: None)
+        deadline = asyncio.run(layer.feed_calendar("ML", "срок", "2026-12-01", "Сдать проект очереди"))
+        again = asyncio.run(layer.feed_calendar("ML", "срок", "2026-12-01", "Сдать проект очереди"))
+        test = asyncio.run(layer.feed_calendar("ML", "тест", "2026-12-01", "Отложенный тест по очереди"))
+        self.assertEqual(deadline["data"]["status"], "ready")
+        self.assertEqual(again["data"]["status"], "same")
+        self.assertEqual(again["data"]["key"], deadline["data"]["key"])
+        self.assertEqual(test["data"]["kind"], "тест")
+        entries = [cmd for cmd in self.calls if "entry" in cmd]
+        self.assertEqual(len(entries), 2)
+        self.assertTrue(all("--project" not in cmd for cmd in entries))
+
+        self.calls.clear()
+        feed._spawn = self.runner([MARKER])
+        hidden = asyncio.run(layer.feed_calendar("ML", "срок", "2026-12-02", f"Сдать {MARKER}"))
+        self.assertEqual(hidden["data"]["status"], "declined")
+        self.assertNotIn(MARKER, json.dumps(hidden, ensure_ascii=False))
+        self.assertEqual([cmd for cmd in self.calls if "entry" in cmd], [])
+
+
 class PullWarnings(unittest.TestCase):
     def test_warnings_come_back_and_a_down_feed_does_not_break_pull(self):
         from lh_nlm import commands as commands_mod

@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, Optional
 
 from . import due as due_mod
+from . import calendar_feed
 from . import feed as feed_mod
 from . import health as health_mod
 from . import jobs, outbox
@@ -505,6 +506,44 @@ class Layer:
             return {"status": "cancelled", "event": event_id}
 
         return await self.run("feed_untake", body, google=False, retry_unavailable=False)
+
+    async def feed_calendar(self, course: str, kind: str, day: str, title: str,
+                            link: str = "") -> Dict[str, Any]:
+        """Пропуск записи календаря. В Google её ставит чат, после «да» оператора."""
+        async def body(_ex: Any):
+            title_text = " ".join((title or "").split())
+            if not title_text:
+                raise LayerError("library", "Нужен заголовок задачи — одна строка", retry=False)
+            existing = calendar_feed.load(course, day, kind)
+            if existing:
+                existing["status"] = "same"
+                return existing
+            try:
+                names = await asyncio.to_thread(feed_mod.private_names)
+            except feed_mod.FeedPrivate:
+                return {"status": "declined"}
+            except feed_mod.FeedDown as exc:
+                raise feed_mod.as_layer_down(exc)
+            except feed_mod.FeedRefused as exc:
+                raise LayerError("library", exc.message_ru, retry=False)
+            if feed_mod.hits_private(title_text, names) or (link and feed_mod.hits_private(link, names)):
+                self.log.info("календарь не записан: не проходит проверку имён")
+                return {"status": "declined"}
+            try:
+                reply = await asyncio.to_thread(feed_mod.calendar_entry, day, title_text, link)
+            except feed_mod.FeedPrivate:
+                return {"status": "declined"}
+            except feed_mod.FeedDown as exc:
+                raise feed_mod.as_layer_down(exc)
+            except feed_mod.FeedRefused as exc:
+                raise LayerError("library", exc.message_ru, retry=False)
+            data = reply.data
+            stored = {"title": title_text, "key": str(data.get("key") or ""),
+                      "summary": str(data.get("summary") or title_text), "link": link}
+            calendar_feed.save(course, day, kind, stored)
+            return {"status": "ready", "course": course, "date": day, "kind": kind, **stored}
+
+        return await self.run("feed_calendar", body, google=False, retry_unavailable=False)
 
     def flush_takes(self) -> Dict[str, int]:
         """Отправить очередь. Лента снова недоступна — файлы остаются, синхронизация не ломается."""
