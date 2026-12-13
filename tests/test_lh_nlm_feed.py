@@ -1,4 +1,5 @@
 """Переходник ленты: нет команды, чтение ответа, отказ private не попадает в журнал."""
+import asyncio
 import json
 import os
 import subprocess
@@ -7,6 +8,7 @@ import unittest
 from pathlib import Path
 
 from lh_nlm import feed
+from lh_nlm.commands import Layer
 
 CAPS = ["summary-hub", "take", "untake", "announce-hub", "names-private", "calendar-entry-hub"]
 MARKER = "ИмяПроектаКоторогоНет"
@@ -77,6 +79,27 @@ class FeedCall(unittest.TestCase):
             feed.summary(self.runner(short))
         self.assertIn("take", caught.exception.message_ru)
         self.assertNotIn(MARKER, caught.exception.message_ru)
+
+
+class Summary(unittest.TestCase):
+    def test_events_and_warnings(self):
+        os.environ[feed.ENV] = json.dumps(["python", "-m", "gornilo"])
+        payload = envelope(data={"events": [{"id": "e1", "phrase": "закрыли этаж"}]},
+                           warnings=["⚠ код отстал — git pull"])
+
+        def runner(cmd, timeout):
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(payload, ensure_ascii=False), "")
+
+        saved = feed._spawn
+        feed._spawn = runner
+        try:
+            result = asyncio.run(Layer(lambda: None).feed_summary())
+        finally:
+            feed._spawn = saved
+            os.environ.pop(feed.ENV, None)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["data"]["events"][0]["id"], "e1")
+        self.assertEqual(result["data"]["warnings"], ["⚠ код отстал — git pull"])
 
 
 class FeedProcess(unittest.TestCase):

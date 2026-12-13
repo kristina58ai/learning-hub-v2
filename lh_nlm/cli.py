@@ -46,6 +46,7 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_parser("outbox_flush", help="отправить конспекты из очереди")
     s = sub.add_parser("export", help="выгрузить блокнот курса в локальную папку")
     s.add_argument("course")
+    sub.add_parser("feed_summary", help="сводка ленты по подписке learning-hub")
     sub.add_parser("sync_pull", help="взять свежие данные хаба с GitHub")
     sub.add_parser("sync_push", help="отправить данные хаба на GitHub")
     sub.add_parser("auth_refresh", help="продлить вход в Google")
@@ -77,6 +78,8 @@ async def _dispatch(layer: Layer, a: argparse.Namespace) -> dict:
         return await layer.outbox_flush()
     if c == "export":
         return await layer.export(a.course)
+    if c == "feed_summary":
+        return await layer.feed_summary()
     if c == "sync_pull":
         return await layer.sync_pull()
     if c == "sync_push":

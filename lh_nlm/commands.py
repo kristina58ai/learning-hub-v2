@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, Optional
 
 from . import due as due_mod
+from . import feed as feed_mod
 from . import health as health_mod
 from . import jobs, outbox
 from . import sync as sync_mod
@@ -436,6 +437,22 @@ class Layer:
             return {"refreshed": True, **(info or {})}
 
         return await self.run("auth_refresh", body)
+
+    async def feed_summary(self) -> Dict[str, Any]:
+        """Сводка ленты по подписке learning-hub. Это и вход хаба в ленту."""
+        async def body(_ex: Any):
+            try:
+                reply = await asyncio.to_thread(feed_mod.summary)
+            except feed_mod.FeedPrivate:
+                return {"status": "declined", "events": [], "warnings": []}
+            except feed_mod.FeedDown as exc:
+                raise feed_mod.as_layer_down(exc)
+            except feed_mod.FeedRefused as exc:
+                raise LayerError("library", exc.message_ru, retry=False)
+            return {"events": reply.data.get("events") or [], "warnings": reply.warnings,
+                    "version": reply.version}
+
+        return await self.run("feed_summary", body, google=False, retry_unavailable=False)
 
     async def sync_pull(self) -> Dict[str, Any]:
         """Взять свежие данные хаба с GitHub — в начале урока (D-21); только перемотка, разошлись — стоп."""
