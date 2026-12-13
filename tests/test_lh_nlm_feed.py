@@ -102,6 +102,73 @@ class Summary(unittest.TestCase):
         self.assertEqual(result["data"]["warnings"], ["⚠ код отстал — git pull"])
 
 
+class Studied(unittest.TestCase):
+    def setUp(self):
+        from lh_fixtures import DataDir
+
+        self.data = DataDir()
+        self.data.course("ML")
+        self.old_cmd = os.environ.get(feed.ENV)
+        os.environ[feed.ENV] = json.dumps(["python", "-m", "gornilo"])
+        self.spawn = feed._spawn
+        self.calls = []
+
+    def tearDown(self):
+        feed._spawn = self.spawn
+        if self.old_cmd is None:
+            os.environ.pop(feed.ENV, None)
+        else:
+            os.environ[feed.ENV] = self.old_cmd
+        self.data.close()
+
+    def runner(self, names):
+        def run(cmd, timeout):
+            self.calls.append(list(cmd))
+            if "names" in cmd:
+                payload = envelope(data={"names": names})
+            else:
+                payload = envelope(data={"id": "sent"})
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(payload, ensure_ascii=False), "")
+        return run
+
+    def test_announce_once_and_a_private_title_stays(self):
+        from lh import projects
+        from lh_nlm import commands as commands_mod
+
+        opened = projects.open_project(
+            self.data.root, "ML", phrase="Собрал очередь дней", tags=["очередь", "повтор"],
+            link="courses/ML/projects/1.md", paragraph="Очередь считается из журнала.",
+            paragraph_by="написано оператором")
+        projects.pass_project(self.data.root, "ML", opened["number"])
+        event = self.data.root / "courses" / "ML" / "projects" / "1.event.md"
+        before = event.read_text(encoding="utf-8")
+        feed._spawn = self.runner([])
+        saved_push = commands_mod.sync_mod.push
+        commands_mod.sync_mod.push = lambda: {"status": "pushed"}
+        try:
+            first = asyncio.run(Layer(lambda: None).sync_push())
+            second = asyncio.run(Layer(lambda: None).sync_push())
+            self.assertEqual(event.read_text(encoding="utf-8"), before)
+            announces = [cmd for cmd in self.calls if "announce" in cmd]
+            self.assertEqual(len(announces), 1)
+            self.assertEqual(first["data"]["studied"]["sent"], 1)
+            self.assertEqual(second["data"]["studied"]["sent"], 0)
+
+            record = self.data.root / "courses" / "ML" / "projects" / "1.md"
+            record.write_text(record.read_text(encoding="utf-8").replace("handed: да", "handed: нет"),
+                              encoding="utf-8")
+            event.write_text(before.replace("Собрал очередь дней", MARKER), encoding="utf-8")
+            self.calls.clear()
+            feed._spawn = self.runner([MARKER])
+            hidden = asyncio.run(Layer(lambda: None).sync_push())
+        finally:
+            commands_mod.sync_mod.push = saved_push
+        self.assertEqual([cmd for cmd in self.calls if "announce" in cmd], [])
+        self.assertEqual(hidden["data"]["studied"]["held"], 1)
+        self.assertNotIn(MARKER, json.dumps(hidden, ensure_ascii=False))
+        self.assertEqual(event.read_text(encoding="utf-8"), before.replace("Собрал очередь дней", MARKER))
+
+
 class PullWarnings(unittest.TestCase):
     def test_warnings_come_back_and_a_down_feed_does_not_break_pull(self):
         from lh_nlm import commands as commands_mod

@@ -527,6 +527,45 @@ class Layer:
             sent += 1
         return {"sent": sent, "left": len(takes_mod.pending())}
 
+    def deliver_studied(self) -> Dict[str, int]:
+        """Отдать файлы «изучено» без изменений. Имя из списка приватных не уходит и не пишется в журнал."""
+        from lh import projects
+        from lh.config import data_dir as hub_data
+
+        empty = {"sent": 0, "left": 0, "held": 0}
+        root = hub_data(required=False)
+        if root is None:
+            return empty
+        try:
+            projects.assemble_pending(root)
+        except Exception as exc:  # noqa: BLE001
+            self.log.info("сборка изучено не вышла: %s", type(exc).__name__)
+        try:
+            names = feed_mod.private_names()
+        except (feed_mod.FeedDown, feed_mod.FeedPrivate, feed_mod.FeedRefused):
+            self.log.info("список приватных имён не прочитан — изучено ждёт")
+            return {"sent": 0, "left": len(projects.iter_unhanded(root)), "held": 0}
+        sent = held = 0
+        for meta in projects.iter_unhanded(root):
+            event = meta["_path"].with_name(meta["_path"].stem + ".event.md")
+            if not event.is_file():
+                continue
+            text = event.read_text(encoding="utf-8")
+            if feed_mod.hits_private(text, names):
+                held += 1
+                self.log.info("изучено не отдано: не проходит проверку имён")
+                continue
+            try:
+                feed_mod.announce(str(event))
+            except feed_mod.FeedDown:
+                break
+            except (feed_mod.FeedPrivate, feed_mod.FeedRefused):
+                self.log.info("изучено не отдано: отказ ленты")
+                continue
+            projects.mark_handed(root, meta["course"], int(meta["number"]))
+            sent += 1
+        return {"sent": sent, "left": len(projects.iter_unhanded(root)), "held": held}
+
     async def sync_pull(self) -> Dict[str, Any]:
         """Взять свежие данные хаба с GitHub — в начале урока (D-21); только перемотка, разошлись — стоп.
 
@@ -554,6 +593,7 @@ class Layer:
         async def body(_ex: Any):
             result = await asyncio.to_thread(sync_mod.push)
             result["takes"] = self.flush_takes()
+            result["studied"] = self.deliver_studied()
             return result
 
         return await self.run("sync_push", body, google=False, retry_unavailable=False,
