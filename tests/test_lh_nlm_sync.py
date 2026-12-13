@@ -31,6 +31,8 @@ class SyncTest(unittest.TestCase):
         self.a = self.clone("laptop")
         self.b = self.clone("pc")
         self._old = os.environ.get("LH_DATA")
+        self._feed = os.environ.get("LH_FEED_CMD")
+        os.environ.pop("LH_FEED_CMD", None)
         self.fake = FakeExecutor()
         self.layer = Layer(lambda: self.fake)
 
@@ -39,6 +41,10 @@ class SyncTest(unittest.TestCase):
             os.environ.pop("LH_DATA", None)
         else:
             os.environ["LH_DATA"] = self._old
+        if self._feed is None:
+            os.environ.pop("LH_FEED_CMD", None)
+        else:
+            os.environ["LH_FEED_CMD"] = self._feed
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def clone(self, name):

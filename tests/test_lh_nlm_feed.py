@@ -102,6 +102,37 @@ class Summary(unittest.TestCase):
         self.assertEqual(result["data"]["warnings"], ["⚠ код отстал — git pull"])
 
 
+class PullWarnings(unittest.TestCase):
+    def test_warnings_come_back_and_a_down_feed_does_not_break_pull(self):
+        from lh_nlm import commands as commands_mod
+
+        saved_pull = commands_mod.sync_mod.pull
+        saved_spawn = feed._spawn
+        os.environ[feed.ENV] = json.dumps(["python", "-m", "gornilo"])
+        commands_mod.sync_mod.pull = lambda: {"status": "up_to_date"}
+
+        def runner(cmd, timeout):
+            payload = envelope(data={"events": []}, warnings=["⚠ код отстал — git pull"])
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(payload, ensure_ascii=False), "")
+
+        feed._spawn = runner
+        try:
+            ok_pull = asyncio.run(Layer(lambda: None).sync_pull())
+            def down(cmd, timeout):
+                raise subprocess.TimeoutExpired(cmd, timeout)
+            feed._spawn = down
+            still = asyncio.run(Layer(lambda: None).sync_pull())
+        finally:
+            commands_mod.sync_mod.pull = saved_pull
+            feed._spawn = saved_spawn
+            os.environ.pop(feed.ENV, None)
+        self.assertTrue(ok_pull["ok"], ok_pull)
+        self.assertEqual(ok_pull["data"]["feed_warnings"], ["⚠ код отстал — git pull"])
+        self.assertTrue(still["ok"], still)
+        self.assertTrue(still["data"]["feed_warnings"])
+        self.assertNotIn(MARKER, json.dumps(still, ensure_ascii=False))
+
+
 class TakeQueue(unittest.TestCase):
     def setUp(self):
         import tempfile

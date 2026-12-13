@@ -528,9 +528,24 @@ class Layer:
         return {"sent": sent, "left": len(takes_mod.pending())}
 
     async def sync_pull(self) -> Dict[str, Any]:
-        """Взять свежие данные хаба с GitHub — в начале урока (D-21); только перемотка, разошлись — стоп."""
+        """Взять свежие данные хаба с GitHub — в начале урока (D-21); только перемотка, разошлись — стоп.
+
+        После git — сводка хаба (D-63): предупреждения первой строкой ответа. Сбой ленты синхронизацию не ломает.
+        """
         async def body(_ex: Any):
-            return await asyncio.to_thread(sync_mod.pull)
+            result = await asyncio.to_thread(sync_mod.pull)
+            try:
+                reply = await asyncio.to_thread(feed_mod.summary)
+            except feed_mod.FeedPrivate:
+                result["feed_warnings"] = []
+            except feed_mod.FeedDown as exc:
+                result["feed_warnings"] = ["⚠ " + exc.message_ru]
+            except feed_mod.FeedRefused:
+                result["feed_warnings"] = []
+            else:
+                result["feed_warnings"] = list(reply.warnings)
+                result["events"] = reply.data.get("events") or []
+            return result
 
         return await self.run("sync_pull", body, google=False, retry_unavailable=False)
 
