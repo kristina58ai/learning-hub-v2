@@ -468,6 +468,18 @@ class Layer:
 
         return await self.run("feed_summary", body, google=False, retry_unavailable=False)
 
+    async def feed_knowledge(self, identifier: str = "", project: str = "", topic: str = "") -> Dict[str, Any]:
+        """Approved shared facts for the lesson, with read access only."""
+        async def body(_ex: Any):
+            try:
+                return await asyncio.to_thread(feed_mod.knowledge, identifier, project, topic)
+            except feed_mod.FeedDown as exc:
+                raise feed_mod.as_layer_down(exc)
+            except (feed_mod.FeedPrivate, feed_mod.FeedRefused):
+                raise LayerError("library", "Не удалось получить свежие утверждённые факты", retry=False) from None
+
+        return await self.run("feed_knowledge", body, google=False, retry_unavailable=False)
+
     async def feed_take(self, event: str) -> Dict[str, Any]:
         """Отметка «взято как задание». Лента недоступна — файл в очереди, урок не ждёт."""
         async def body(_ex: Any):

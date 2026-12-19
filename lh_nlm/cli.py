@@ -47,6 +47,10 @@ def _parser() -> argparse.ArgumentParser:
     s = sub.add_parser("export", help="выгрузить блокнот курса в локальную папку")
     s.add_argument("course")
     sub.add_parser("feed_summary", help="сводка ленты по подписке learning-hub")
+    s = sub.add_parser("feed_knowledge", help="общие утверждённые факты для занятий")
+    s.add_argument("--id", dest="identifier", default="")
+    s.add_argument("--project", default="")
+    s.add_argument("--topic", default="")
     s = sub.add_parser("feed_take", help="отметка «взято как задание»")
     s.add_argument("event")
     s = sub.add_parser("feed_untake", help="отмена отметки «взято»")
@@ -90,6 +94,8 @@ async def _dispatch(layer: Layer, a: argparse.Namespace) -> dict:
         return await layer.export(a.course)
     if c == "feed_summary":
         return await layer.feed_summary()
+    if c == "feed_knowledge":
+        return await layer.feed_knowledge(a.identifier, a.project, a.topic)
     if c == "feed_take":
         return await layer.feed_take(a.event)
     if c == "feed_untake":
