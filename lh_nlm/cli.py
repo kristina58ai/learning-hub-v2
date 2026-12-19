@@ -51,6 +51,8 @@ def _parser() -> argparse.ArgumentParser:
     s.add_argument("--id", dest="identifier", default="")
     s.add_argument("--project", default="")
     s.add_argument("--topic", default="")
+    s = sub.add_parser("knowledge_submit", help="отправить карточку факта")
+    s.add_argument("--file", type=Path, required=True)
     s = sub.add_parser("feed_take", help="отметка «взято как задание»")
     s.add_argument("event")
     s = sub.add_parser("feed_untake", help="отмена отметки «взято»")
@@ -96,6 +98,12 @@ async def _dispatch(layer: Layer, a: argparse.Namespace) -> dict:
         return await layer.feed_summary()
     if c == "feed_knowledge":
         return await layer.feed_knowledge(a.identifier, a.project, a.topic)
+    if c == "knowledge_submit":
+        try:
+            card = json.loads(a.file.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            return err("library", "JSON-файл карточки не читается", retry=False)
+        return await layer.knowledge_submit(card)
     if c == "feed_take":
         return await layer.feed_take(a.event)
     if c == "feed_untake":

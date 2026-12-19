@@ -89,6 +89,11 @@ def build(layer: Optional[Layer] = None) -> MCPServer:
     async def feed_knowledge(identifier: str = "", project: str = "", topic: str = "") -> Dict[str, Any]:
         return await layer.feed_knowledge(identifier, project, topic)
 
+    @server.tool(description="Отправить предложение по просьбе оператора. Карточка с id, value, source, verified_on. "
+                             "Утверждение проходит в Горниле после отправки.")
+    async def knowledge_submit(card: Dict[str, Any]) -> Dict[str, Any]:
+        return await layer.knowledge_submit(card)
+
     @server.tool(description="Отметить событие ленты как взятое в задание. Ставит только Учитель после "
                              "использования в уроке. Лента недоступна — отметка в очереди (status queued).")
     async def feed_take(event: str) -> Dict[str, Any]:
