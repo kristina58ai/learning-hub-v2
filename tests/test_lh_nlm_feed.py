@@ -6,6 +6,7 @@ import subprocess
 import textwrap
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from lh_nlm import feed
 from lh_nlm.commands import Layer
@@ -346,3 +347,28 @@ class FeedProcess(unittest.TestCase):
                 else:
                     os.environ[feed.ENV] = saved
         self.assertEqual(reply.data["n"], 1)
+
+
+class KnowledgeRead(unittest.TestCase):
+    def test_scoped_read_and_legacy_backend(self):
+        calls = []
+
+        def run(cmd, timeout):
+            calls.append(cmd)
+            facts = [{"id": "test", "project": "Example", "status": "verified", "value": "topic"},
+                     {"id": "other", "project": "Other", "status": "verified", "value": "private"}]
+            data = {"hub": "learning-hub", "purpose": "internal", "snapshot": "abc", "facts": facts}
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(
+                {"ok": True, "capabilities": ["knowledge-registry"], "data": data}), "")
+
+        def legacy(cmd, timeout):
+            return subprocess.CompletedProcess(cmd, 2, json.dumps(
+                {"ok": False, "capabilities": list(feed.NEEDED), "error": {"kind": "invalid"}}), "")
+
+        with patch.dict(os.environ, {feed.ENV: json.dumps(["python", "-m", "gornilo"])}):
+            result = feed.knowledge("test", "Example", runner=run)
+            self.assertEqual([fact["id"] for fact in result["facts"]], ["test"])
+            self.assertEqual(calls[0][-6:], ["learning-hub", "--purpose", "internal", "--id=test",
+                                             "--project=Example", "--json"])
+            with self.assertRaises(feed.FeedDown):
+                feed.knowledge(runner=legacy)

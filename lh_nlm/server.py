@@ -84,6 +84,11 @@ def build(layer: Optional[Layer] = None) -> MCPServer:
     async def feed_summary() -> Dict[str, Any]:
         return await layer.feed_summary()
 
+
+    @server.tool(description="Прочитать общие утверждённые факты для подбора материала и занятий.")
+    async def feed_knowledge(identifier: str = "", project: str = "", topic: str = "") -> Dict[str, Any]:
+        return await layer.feed_knowledge(identifier, project, topic)
+
     @server.tool(description="Отметить событие ленты как взятое в задание. Ставит только Учитель после "
                              "использования в уроке. Лента недоступна — отметка в очереди (status queued).")
     async def feed_take(event: str) -> Dict[str, Any]:

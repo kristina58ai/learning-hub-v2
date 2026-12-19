@@ -101,7 +101,8 @@ def _spawn(cmd: Sequence[str], timeout: float) -> subprocess.CompletedProcess:
         raise FeedDown("Лента не запустилась — проверь переменную LH_FEED_CMD") from None
 
 
-def call(args: Sequence[str], timeout: float, runner: Optional[Runner] = None) -> Reply:
+def call(args: Sequence[str], timeout: float, runner: Optional[Runner] = None, *,
+         required: Sequence[str] = NEEDED) -> Reply:
     """Один вызов `--json`. `runner` подменяет процесс в тестах."""
     cmd = [*command(), *args, "--json"]
     run = runner or _spawn
@@ -128,7 +129,7 @@ def call(args: Sequence[str], timeout: float, runner: Optional[Runner] = None) -
     caps = payload.get("capabilities")
     if not isinstance(caps, list) or not all(isinstance(c, str) for c in caps):
         raise FeedDown("Лента не сообщила свои возможности — код отстал, нужен git pull Горнила")
-    missing = [name for name in NEEDED if name not in caps]
+    missing = [name for name in required if name not in caps]
     if missing:
         raise FeedDown("Лента не умеет: " + ", ".join(missing) + " — код отстал, нужен git pull Горнила")
     if payload.get("ok") is not True:
@@ -148,6 +149,30 @@ def call(args: Sequence[str], timeout: float, runner: Optional[Runner] = None) -
 
 def summary(runner: Optional[Runner] = None) -> Reply:
     return call(["summary", "--hub", HUB], SUMMARY_TIMEOUT_S, runner)
+
+
+
+def knowledge(identifier: str = "", project: str = "", topic: str = "",
+              runner: Optional[Runner] = None) -> dict:
+    args = ["knowledge", "get" if identifier else "list", "--hub", HUB, "--purpose", "internal"]
+    for flag, value in (("--id", identifier), ("--project", project), ("--topic", topic)):
+        if value:
+            args.append(f"{flag}={value}")
+    reply = call(args, SUMMARY_TIMEOUT_S + 2, runner, required=("knowledge-registry",))
+    data = reply.data
+    if (data.get("hub") != HUB or data.get("purpose") != "internal" or not isinstance(data.get("facts"), list)
+            or not isinstance(data.get("snapshot"), str)):
+        raise FeedDown("Реестр знаний ответил не тем режимом чтения")
+    facts = []
+    for fact in data["facts"]:
+        if not isinstance(fact, dict) or not isinstance(fact.get("id"), str):
+            continue
+        if identifier and fact["id"] != identifier or fact.get("project") not in (None, project or None):
+            continue
+        if fact.get("status") != "verified":
+            fact = {k: v for k, v in fact.items() if k != "value"}
+        facts.append(fact)
+    return {**data, "facts": facts, "warnings": reply.warnings}
 
 
 def take(event: str, runner: Optional[Runner] = None) -> Reply:
