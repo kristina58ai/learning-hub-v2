@@ -11,7 +11,9 @@ import json
 import os
 import shlex
 import subprocess
+import tempfile
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable, List, Optional, Sequence
 
 from .config import get_logger
@@ -173,6 +175,33 @@ def knowledge(identifier: str = "", project: str = "", topic: str = "",
             fact = {k: v for k, v in fact.items() if k != "value"}
         facts.append(fact)
     return {**data, "facts": facts, "warnings": reply.warnings}
+
+
+
+def knowledge_submit(card: dict, runner: Optional[Runner] = None) -> dict:
+    """Pass the card locally to the pending queue and return only its receipt."""
+    if not isinstance(card, dict):
+        raise FeedRefused("invalid", "Карточка должна быть объектом JSON")
+    try:
+        raw = json.dumps(card, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    except (TypeError, ValueError):
+        raise FeedRefused("invalid", "Карточка не соответствует формату JSON") from None
+    if len(raw) > 64 * 1024:
+        raise FeedRefused("invalid", "Карточка больше 64 КБ")
+    try:
+        with tempfile.TemporaryDirectory(prefix="fact-card-") as folder:
+            path = Path(folder) / "card.json"
+            path.write_bytes(raw)
+            reply = call(["knowledge", "submit", "--hub", HUB, "--file", str(path)], 12, runner,
+                         required=("knowledge-inbox",))
+    except OSError:
+        raise FeedDown("Не удалось передать карточку в очередь") from None
+    result = reply.data
+    identifier = result.get("id")
+    if (result.get("status") != "received" or not isinstance(identifier, str) or len(identifier) != 64
+            or any(char not in "0123456789abcdef" for char in identifier)):
+        raise FeedDown("Реестр не вернул номер входящей карточки")
+    return {"id": identifier, "status": "received", "duplicate": result.get("duplicate") is True}
 
 
 def take(event: str, runner: Optional[Runner] = None) -> Reply:

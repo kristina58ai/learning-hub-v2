@@ -480,6 +480,19 @@ class Layer:
 
         return await self.run("feed_knowledge", body, google=False, retry_unavailable=False)
 
+    async def knowledge_submit(self, card: dict) -> Dict[str, Any]:
+        async def body(_ex: Any):
+            try:
+                return await asyncio.to_thread(feed_mod.knowledge_submit, card)
+            except feed_mod.FeedDown as exc:
+                raise feed_mod.as_layer_down(exc)
+            except feed_mod.FeedPrivate:
+                raise LayerError("library", "Карточка недоступна для отправки", retry=False) from None
+            except feed_mod.FeedRefused as exc:
+                raise LayerError("library", exc.message_ru, retry=False) from None
+
+        return await self.run("knowledge_submit", body, google=False, retry_unavailable=False)
+
     async def feed_take(self, event: str) -> Dict[str, Any]:
         """Отметка «взято как задание». Лента недоступна — файл в очереди, урок не ждёт."""
         async def body(_ex: Any):

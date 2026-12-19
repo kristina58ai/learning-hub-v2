@@ -350,6 +350,23 @@ class FeedProcess(unittest.TestCase):
 
 
 class KnowledgeRead(unittest.TestCase):
+    def test_submit_relays_only_a_receipt_and_sends_a_local_payload(self):
+        seen = []
+
+        def runner(cmd, timeout):
+            self.assertEqual(cmd[-7:-3], ["knowledge", "submit", "--hub", "learning-hub"])
+            path = Path(cmd[cmd.index("--file") + 1])
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8")), {"id": "sample"})
+            seen.append(path)
+            reply = {"ok": True, "capabilities": ["knowledge-inbox"],
+                     "data": {"id": "a" * 64, "status": "received", "candidate": "omit"}}
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(reply), "")
+
+        with patch.dict(os.environ, {feed.ENV: json.dumps(["python", "-m", "gornilo"])}):
+            result = feed.knowledge_submit({"id": "sample"}, runner)
+        self.assertEqual(set(result), {"id", "status", "duplicate"})
+        self.assertFalse(seen[0].exists())
+
     def test_scoped_read_and_legacy_backend(self):
         calls = []
 
